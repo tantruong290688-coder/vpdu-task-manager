@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import {
   BellRing, Clock, Play, CheckCircle2, Sparkles, Copy, Loader2,
-  AlertCircle, Building2, Save,
+  Building2, Save, Download,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../lib/supabase';
@@ -14,6 +14,7 @@ import {
   runDirectiveMonitorNow,
   saveDirectiveSystemSetting,
 } from '../../services/directiveService';
+import { exportUrgeDraftDocx } from '../../utils/exportDirectiveDocx';
 
 const REMINDER_TYPE_LABELS = {
   due_soon_2d: 'Sắp đến hạn (≤02 ngày)',
@@ -39,6 +40,7 @@ export default function DirectiveRemindersTab({ reminders = [], onOpenTask, onCh
   const [savingCfg, setSavingCfg] = useState(false);
   const [draftingForId, setDraftingForId] = useState(null);
   const [draftText, setDraftText] = useState('');
+  const [draftTaskRef, setDraftTaskRef] = useState(null);
 
   useEffect(() => {
     supabase
@@ -95,11 +97,12 @@ export default function DirectiveRemindersTab({ reminders = [], onOpenTask, onCh
     onChanged?.();
   };
 
-  const handleDraftUrge = async (taskId) => {
+  const handleDraftUrge = async (taskId, taskObj = null) => {
     setDraftingForId(taskId);
     try {
       const res = await draftUrgeWithAi({ directiveTaskId: taskId });
       setDraftText(res.draft || '');
+      setDraftTaskRef(taskObj);
       toast.success('Đã tạo dự thảo nội dung đôn đốc');
     } catch (err) {
       toast.error(err.message);
@@ -217,7 +220,7 @@ export default function DirectiveRemindersTab({ reminders = [], onOpenTask, onCh
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     disabled={draftingForId === rem.directive_task_id}
-                    onClick={() => handleDraftUrge(rem.directive_task_id)}
+                    onClick={() => handleDraftUrge(rem.directive_task_id, rem.task)}
                     className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1"
                   >
                     {draftingForId === rem.directive_task_id ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
@@ -243,7 +246,16 @@ export default function DirectiveRemindersTab({ reminders = [], onOpenTask, onCh
             <h4 className="text-[14px] font-black text-indigo-800 dark:text-indigo-300">
               Dự thảo văn bản đôn đốc (Chưa phát hành chính thức)
             </h4>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => {
+                  exportUrgeDraftDocx({ task: draftTaskRef, draftMarkdown: draftText });
+                  toast.success('Đã tải file Word (.docx) dự thảo đôn đốc');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold flex items-center gap-1"
+              >
+                <Download size={12} /> Tải Word (.docx)
+              </button>
               <button
                 onClick={() => { navigator.clipboard.writeText(draftText); toast.success('Đã sao chép dự thảo'); }}
                 className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-bold flex items-center gap-1"

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Upload, Sparkles, ShieldAlert, CheckCircle2, XCircle, FileText,
   Cloud, Loader2, RefreshCw, AlertTriangle, CopyCheck, ExternalLink, Trash2,
+  Edit3, Eye, X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
@@ -9,6 +10,7 @@ import { canManageDirectives } from '../../lib/permissions';
 import {
   DOC_CLASSIFICATION_MAP,
   DOCUMENT_CATEGORIES,
+  ISSUING_BODIES,
   PROPOSAL_TYPE_LABELS,
   SECURITY_LEVELS,
   fmtDateVn,
@@ -25,6 +27,7 @@ import {
 export default function DirectiveDocumentsTab({
   documents = [],
   proposals = [],
+  tasks = [],
   isLoading,
   onChanged,
   onOpenTask,
@@ -50,6 +53,9 @@ export default function DirectiveDocumentsTab({
   const [processingProposalId, setProcessingProposalId] = useState(null);
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [selectedLibraryDocId, setSelectedLibraryDocId] = useState('');
+  const [viewingAiDoc, setViewingAiDoc] = useState(null);
+  const [editingProposalId, setEditingProposalId] = useState(null);
+  const [proposalDrafts, setProposalDrafts] = useState({});
 
   const isSecretSelected = ['mat', 'toi_mat', 'tuyet_mat'].includes(securityLevel);
 
@@ -169,15 +175,22 @@ export default function DirectiveDocumentsTab({
     }
   };
 
+  const handleStartEditProposal = (prop) => {
+    setEditingProposalId(prop.id);
+    setProposalDrafts((prev) => ({
+      ...prev,
+      [prop.id]: { ...(prop.proposed_data || {}) },
+    }));
+  };
+
   const handleConfirmProposal = async (proposal) => {
     setProcessingProposalId(proposal.id);
     try {
-      const res = await confirmAiProposal({ proposal, profile });
-      toast.success('Đã xác nhận và áp dụng đề xuất AI vào sổ theo dõi');
+      const editedData = editingProposalId === proposal.id ? proposalDrafts[proposal.id] : null;
+      await confirmAiProposal({ proposal, editedData, profile });
+      toast.success('Đã xác nhận và đưa vào Sổ theo dõi nhiệm vụ chỉ đạo');
+      if (editingProposalId === proposal.id) setEditingProposalId(null);
       onChanged?.();
-      if (res.appliedTaskId) {
-        // Optional quick open
-      }
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -260,40 +273,66 @@ export default function DirectiveDocumentsTab({
 
           <div className="space-y-3">
             {proposals.map((prop) => {
-              const pData = prop.proposed_data || {};
+              const isEditingProp = editingProposalId === prop.id;
+              const pData = isEditingProp ? proposalDrafts[prop.id] || {} : prop.proposed_data || {};
+              const updateDraft = (key, val) =>
+                setProposalDrafts((prev) => ({
+                  ...prev,
+                  [prop.id]: { ...(prev[prop.id] || prop.proposed_data || {}), [key]: val },
+                }));
+
               return (
                 <div
                   key={prop.id}
                   className="bg-white dark:bg-[#0f172a] rounded-xl p-4 border border-amber-200/80 dark:border-slate-700 shadow-sm space-y-2.5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-1">
+                    <div className="space-y-1 flex-1 min-w-[240px]">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="px-2.5 py-0.5 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300 text-[10px] font-black uppercase">
                           {PROPOSAL_TYPE_LABELS[prop.proposal_type] || prop.proposal_type}
                         </span>
                         {prop.confidence != null && (
                           <span className="text-[10px] font-bold text-slate-500">
-                            Độ tin cậy: {Math.round(Number(prop.confidence) * 100)}%
+                            Độ tin cậy AI: {Math.round(Number(prop.confidence) * 100)}%
                           </span>
                         )}
                         <span className="text-[11px] text-slate-500">
                           Nguồn: <strong>{prop.document?.doc_code || prop.document?.title || 'Văn bản'}</strong>
                         </span>
                       </div>
-                      <h4 className="text-[14px] font-extrabold text-slate-800 dark:text-white">
-                        {pData.title || prop.target_task?.title || 'Đề xuất cập nhật từ văn bản nguồn'}
-                      </h4>
+                      {!isEditingProp && (
+                        <h4 className="text-[14px] font-extrabold text-slate-800 dark:text-white">
+                          {pData.title || prop.target_task?.title || 'Đề xuất cập nhật từ văn bản nguồn'}
+                        </h4>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      {!isEditingProp ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditProposal(prop)}
+                          className="px-2.5 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1"
+                        >
+                          <Edit3 size={12} /> Sửa nhanh
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingProposalId(null)}
+                          className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 text-[11px] font-bold"
+                        >
+                          Hủy sửa
+                        </button>
+                      )}
                       <button
                         disabled={processingProposalId === prop.id}
                         onClick={() => handleConfirmProposal(prop)}
                         className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
                       >
                         {processingProposalId === prop.id ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={13} />}
-                        Xác nhận áp dụng
+                        {isEditingProp ? 'Lưu & Xác nhận' : 'Xác nhận áp dụng'}
                       </button>
                       <button
                         disabled={processingProposalId === prop.id}
@@ -305,16 +344,51 @@ export default function DirectiveDocumentsTab({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px] text-slate-600 dark:text-slate-300">
-                    <div>Chủ thể giao: <strong>{pData.issuing_body || '—'}</strong></div>
-                    <div>Cơ quan chủ trì: <strong>{pData.lead_agency_name || prop.target_task?.lead_agency_name || '—'}</strong></div>
-                    <div>Thời hạn: <strong>{fmtDateVn(pData.due_date || prop.target_task?.due_date)}</strong></div>
-                  </div>
+                  {isEditingProp ? (
+                    <div className="p-3 rounded-xl bg-blue-50/50 dark:bg-slate-800/70 border border-blue-200 dark:border-slate-700 space-y-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tên nhiệm vụ chỉ đạo</label>
+                        <input className={inputCls} value={pData.title || ''} onChange={(e) => updateDraft('title', e.target.value)} />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Chủ thể giao</label>
+                          <select className={inputCls} value={pData.issuing_body || 'Ban Thường vụ Đảng ủy'} onChange={(e) => updateDraft('issuing_body', e.target.value)}>
+                            {ISSUING_BODIES.map((b) => <option key={b} value={b}>{b}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Cơ quan chủ trì</label>
+                          <input className={inputCls} value={pData.lead_agency_name || ''} onChange={(e) => updateDraft('lead_agency_name', e.target.value)} />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Thời hạn hoàn thành</label>
+                          <input type="date" className={inputCls} value={pData.due_date || ''} onChange={(e) => updateDraft('due_date', e.target.value)} />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Sản phẩm yêu cầu</label>
+                        <input className={inputCls} value={pData.required_product || ''} onChange={(e) => updateDraft('required_product', e.target.value)} />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Nội dung chỉ đạo chi tiết</label>
+                        <textarea rows={2} className={inputCls} value={pData.content || ''} onChange={(e) => updateDraft('content', e.target.value)} />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px] text-slate-600 dark:text-slate-300">
+                        <div>Chủ thể giao: <strong>{pData.issuing_body || '—'}</strong></div>
+                        <div>Cơ quan chủ trì: <strong>{pData.lead_agency_name || prop.target_task?.lead_agency_name || '—'}</strong></div>
+                        <div>Thời hạn: <strong>{fmtDateVn(pData.due_date || prop.target_task?.due_date)}</strong></div>
+                      </div>
 
-                  {pData.required_product && (
-                    <p className="text-[12px] text-slate-600 dark:text-slate-300">
-                      Sản phẩm yêu cầu: <strong>{pData.required_product}</strong>
-                    </p>
+                      {pData.required_product && (
+                        <p className="text-[12px] text-slate-600 dark:text-slate-300">
+                          Sản phẩm yêu cầu: <strong>{pData.required_product}</strong>
+                        </p>
+                      )}
+                    </>
                   )}
 
                   {prop.target_task && (
@@ -536,6 +610,8 @@ export default function DirectiveDocumentsTab({
               const clsMeta = doc.doc_classification ? DOC_CLASSIFICATION_MAP[doc.doc_classification] : null;
               const secMeta = SECURITY_LEVELS.find((s) => s.value === doc.security_level);
               const isSecret = ['mat', 'toi_mat', 'tuyet_mat'].includes(doc.security_level);
+              const hasAiResult = doc.ai_status === 'completed' || doc.ai_status === 'confirmed';
+              const createdTasks = tasks.filter((t) => t.source_document_id === doc.id);
 
               return (
                 <div key={doc.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
@@ -554,34 +630,52 @@ export default function DirectiveDocumentsTab({
                           {clsMeta.label}
                         </span>
                       )}
-                      {doc.ai_status === 'completed' || doc.ai_status === 'confirmed' ? (
+                      {hasAiResult ? (
                         <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold flex items-center gap-1">
-                          <CopyCheck size={11} /> Đã ghi nhớ kết quả AI
+                          <CopyCheck size={11} /> Đã phân tích AI
                         </span>
                       ) : doc.ai_status === 'blocked_security' ? (
                         <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold flex items-center gap-1">
-                          <ShieldAlert size={11} /> Chặn AI (Mật)
+                          <ShieldAlert size={11} /> Chặn AI (Tài liệu mật)
                         </span>
                       ) : doc.ai_status === 'failed' ? (
                         <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-bold flex items-center gap-1">
-                          <AlertTriangle size={11} /> AI lỗi (có thể nhập tay)
+                          <AlertTriangle size={11} /> AI lỗi (nhập tay hoặc thử lại)
                         </span>
                       ) : null}
                     </div>
 
                     <p className="text-[13px] font-extrabold text-slate-800 dark:text-white">{doc.title}</p>
-                    <p className="text-[11px] text-slate-500">
+                    <p
+                      className="text-[11px] text-slate-500"
+                      title={doc.content_sha256 ? `Mã chống trùng SHA-256: ${doc.content_sha256}` : ''}
+                    >
                       {catLabel} • {doc.issuing_authority || '—'} • Ngày BH: {fmtDateVn(doc.issued_date)}
-                      {' • '}Nguồn:{' '}
+                      {' • '}Lưu tại:{' '}
                       <strong>
                         {doc.source_type === 'gdrive'
                           ? 'Google Drive'
                           : doc.source_type === 'upload'
-                          ? 'Tải lên (Storage riêng)'
+                          ? 'Kho lưu trữ riêng'
                           : 'Nhập trực tiếp'}
                       </strong>
-                      {doc.content_sha256 ? ` • SHA-256: ${doc.content_sha256.slice(0, 10)}…` : ''}
                     </p>
+
+                    {createdTasks.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="text-[10px] font-bold text-slate-400">Đã tạo {createdTasks.length} nhiệm vụ:</span>
+                        {createdTasks.map((ct) => (
+                          <button
+                            key={ct.id}
+                            type="button"
+                            onClick={() => onOpenTask?.(ct.id)}
+                            className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 hover:underline text-[10px] font-black"
+                          >
+                            {ct.task_code}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -596,18 +690,24 @@ export default function DirectiveDocumentsTab({
                       </a>
                     )}
                     {canUpload && !isSecret && (
-                      <button
-                        disabled={analyzingId === doc.id}
-                        onClick={() => handleAnalyzeExisting(doc, false)}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
-                      >
-                        {analyzingId === doc.id ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                        {doc.ai_status === 'completed' || doc.ai_status === 'confirmed'
-                          ? 'Xem cache AI'
-                          : !doc.allow_ai_processing
-                          ? 'Xác nhận phi mật & AI phân tích'
-                          : 'AI phân tích'}
-                      </button>
+                      hasAiResult ? (
+                        <button
+                          type="button"
+                          onClick={() => setViewingAiDoc(doc)}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
+                        >
+                          <Eye size={12} /> Xem kết quả AI
+                        </button>
+                      ) : (
+                        <button
+                          disabled={analyzingId === doc.id}
+                          onClick={() => handleAnalyzeExisting(doc, false)}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
+                        >
+                          {analyzingId === doc.id ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                          {!doc.allow_ai_processing ? 'Xác nhận phi mật & AI phân tích' : 'AI phân tích'}
+                        </button>
+                      )
                     )}
                     {canSyncDrive && (
                       <button
@@ -627,6 +727,146 @@ export default function DirectiveDocumentsTab({
           </div>
         )}
       </div>
+
+      {/* ── MODAL XEM KẾT QUẢ AI ĐÃ GHI NHỚ + PHÂN TÍCH LẠI ── */}
+      {viewingAiDoc && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setViewingAiDoc(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#0f172a] w-full max-w-2xl max-h-[88vh] rounded-[24px] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-gradient-to-r from-indigo-700 to-blue-700 text-white flex items-center justify-between shrink-0">
+              <div className="min-w-0 pr-3">
+                <p className="text-[10px] font-black uppercase text-indigo-200">Kết quả AI đã ghi nhớ (không tốn lượt phân tích lại)</p>
+                <h3 className="text-[15px] font-black truncate">
+                  {viewingAiDoc.doc_code ? `[${viewingAiDoc.doc_code}] ` : ''}{viewingAiDoc.title}
+                </h3>
+              </div>
+              <button onClick={() => setViewingAiDoc(null)} className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-[13px]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                <div>
+                  <p className="text-[10px] font-black uppercase text-slate-400">Phân loại văn bản</p>
+                  <p className="font-extrabold text-indigo-700 dark:text-indigo-300 mt-0.5">
+                    {DOC_CLASSIFICATION_MAP[viewingAiDoc.doc_classification]?.label || viewingAiDoc.doc_classification || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-black uppercase text-slate-400">Thời điểm phân tích / Model</p>
+                  <p className="font-semibold text-slate-700 dark:text-slate-300 mt-0.5">
+                    {viewingAiDoc.ai_processed_at ? new Date(viewingAiDoc.ai_processed_at).toLocaleString('vi-VN') : '—'}
+                    {viewingAiDoc.ai_model ? ` (${viewingAiDoc.ai_model})` : ''}
+                  </p>
+                </div>
+              </div>
+
+              {viewingAiDoc.ai_result?.classification_reason && (
+                <div>
+                  <p className="text-[11px] font-black uppercase text-slate-500 mb-1">Nhận định phân loại của AI</p>
+                  <p className="text-slate-700 dark:text-slate-300">{viewingAiDoc.ai_result.classification_reason}</p>
+                </div>
+              )}
+
+              {(viewingAiDoc.ai_result?.metadata?.extracted_summary || viewingAiDoc.summary) && (
+                <div>
+                  <p className="text-[11px] font-black uppercase text-slate-500 mb-1">Tóm tắt nội dung văn bản</p>
+                  <p className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 leading-relaxed">
+                    {viewingAiDoc.ai_result?.metadata?.extracted_summary || viewingAiDoc.summary}
+                  </p>
+                </div>
+              )}
+
+              {/* Nhiệm vụ đã tạo trong Sổ theo dõi từ văn bản này */}
+              {(() => {
+                const linked = tasks.filter((t) => t.source_document_id === viewingAiDoc.id);
+                return (
+                  <div>
+                    <p className="text-[11px] font-black uppercase text-slate-500 mb-1.5">
+                      Nhiệm vụ chỉ đạo đã ghi vào Sổ theo dõi ({linked.length})
+                    </p>
+                    {linked.length === 0 ? (
+                      <p className="text-[12px] text-slate-400 italic">Chưa có nhiệm vụ nào được xác nhận từ văn bản này.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {linked.map((t) => (
+                          <button
+                            key={t.id}
+                            onClick={() => {
+                              setViewingAiDoc(null);
+                              onOpenTask?.(t.id);
+                            }}
+                            className="w-full text-left p-2.5 rounded-xl bg-red-50/50 dark:bg-red-950/20 border border-red-200/70 dark:border-red-900 hover:border-[#b91c1c] flex items-center justify-between gap-2"
+                          >
+                            <span className="font-bold text-slate-800 dark:text-white text-[12px]">
+                              <strong className="text-[#b91c1c]">{t.task_code}</strong> — {t.title} ({t.lead_agency_name})
+                            </span>
+                            <ExternalLink size={13} className="text-[#b91c1c] shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Chi tiết bóc tách AI */}
+              {Array.isArray(viewingAiDoc.ai_result?.proposals) && viewingAiDoc.ai_result.proposals.length > 0 && (
+                <div>
+                  <p className="text-[11px] font-black uppercase text-slate-500 mb-1.5">
+                    Nội dung AI đã bóc tách ({viewingAiDoc.ai_result.proposals.length} mục)
+                  </p>
+                  <div className="space-y-2">
+                    {viewingAiDoc.ai_result.proposals.map((p, idx) => (
+                      <div key={idx} className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1 text-[12px]">
+                        <p className="font-extrabold text-slate-800 dark:text-white">
+                          {idx + 1}. {p.proposed_data?.title || PROPOSAL_TYPE_LABELS[p.proposal_type] || p.proposal_type}
+                        </p>
+                        <p className="text-slate-600 dark:text-slate-300">
+                          Cơ quan: <strong>{p.proposed_data?.lead_agency_name || '—'}</strong> • Hạn: <strong>{fmtDateVn(p.proposed_data?.due_date)}</strong>
+                        </p>
+                        {p.citation_quote && (
+                          <p className="text-[11px] italic text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 px-2.5 py-1.5 rounded-lg">
+                            Trích dẫn ({p.citation_location || 'văn bản nguồn'}): “{p.citation_quote}”
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={analyzingId === viewingAiDoc.id}
+                onClick={() => {
+                  const target = viewingAiDoc;
+                  setViewingAiDoc(null);
+                  handleAnalyzeExisting(target, true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw size={13} /> Phân tích lại bằng AI
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewingAiDoc(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-[12px] font-bold"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

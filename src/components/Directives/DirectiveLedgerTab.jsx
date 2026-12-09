@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import {
   Search, Plus, Download, Eye, UserCheck, Lock, AlertTriangle,
-  FileText, Paperclip, Filter, RefreshCw, Trash2, Loader2,
+  FileText, Paperclip, Filter, RefreshCw, Trash2, Loader2, Columns3, LayoutList,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
@@ -43,6 +43,8 @@ export default function DirectiveLedgerTab({
 }) {
   const { profile } = useAuth();
   const [showAdvFilters, setShowAdvFilters] = useState(false);
+  // Mặc định hiển thị Gọn (vừa khít màn hình laptop không cần cuộn ngang) cho lãnh đạo dễ đọc
+  const [viewMode, setViewMode] = useState('compact'); // 'compact' | 'full'
 
   const canCreate = profile?.role !== 'viewer' && profile?.role !== 'agency';
   const canAssign = canAssignDirectiveSpecialist(profile);
@@ -127,6 +129,33 @@ export default function DirectiveLedgerTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Chuyển chế độ Gọn cho Lãnh đạo / Đầy đủ 19 cột */}
+            <div className="hidden lg:flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setViewMode('compact')}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                  viewMode === 'compact'
+                    ? 'bg-white dark:bg-slate-700 text-[#b91c1c] dark:text-white shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+                title="Xem gọn vừa màn hình, không cần cuộn ngang"
+              >
+                <LayoutList size={13} /> Xem gọn
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('full')}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                  viewMode === 'full'
+                    ? 'bg-white dark:bg-slate-700 text-[#b91c1c] dark:text-white shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+                title="Xem đầy đủ toàn bộ 19 cột sổ theo dõi"
+              >
+                <Columns3 size={13} /> Đầy đủ 19 cột
+              </button>
+            </div>
             <button
               onClick={() => setShowAdvFilters((v) => !v)}
               className={`px-3.5 py-2.5 rounded-xl border text-[12px] font-bold flex items-center gap-1.5 ${
@@ -236,7 +265,150 @@ export default function DirectiveLedgerTab({
         </div>
       ) : (
         <>
+          {/* DESKTOP VIEW: GỌN CHO LÃNH ĐẠO (KHÔNG CUỘN NGANG) */}
+          {viewMode === 'compact' && (
+            <div className="hidden lg:block bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead>
+                  <tr className="bg-slate-100/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-black uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                    <th className="p-3.5 w-[135px]">Mã &amp; Văn bản</th>
+                    <th className="p-3.5">Nội dung chỉ đạo &amp; Sản phẩm</th>
+                    <th className="p-3.5 w-[185px]">Cơ quan chủ trì</th>
+                    <th className="p-3.5 w-[150px]">Chuyên viên theo dõi</th>
+                    <th className="p-3.5 w-[140px]">Thời hạn</th>
+                    <th className="p-3.5 w-[170px]">Tiến độ &amp; Trạng thái</th>
+                    <th className="p-3.5 text-right w-[125px]">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {tasks.map((t) => {
+                    const st = DIRECTIVE_STATUS_MAP[t.business_status] || DIRECTIVE_STATUS_MAP.assigned;
+                    const dl = getDirectiveDeadlineState(t);
+                    const repCount = (t.directive_reports || []).length;
+                    const evCount = (t.directive_evidences || []).length;
+                    const linkCount = (t.directive_task_internal_links || []).length;
+
+                    return (
+                      <tr
+                        key={t.id}
+                        onClick={() => onOpenDetail(t.id)}
+                        className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 cursor-pointer transition-colors align-top"
+                      >
+                        <td className="p-3.5">
+                          <div className="font-black text-[#b91c1c] dark:text-red-400 flex items-center gap-1">
+                            {t.tracking_closed && <Lock size={12} className="text-emerald-600 shrink-0" />}
+                            <span>{t.task_code}</span>
+                          </div>
+                          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mt-0.5 truncate">
+                            {t.source_doc_number || t.source_document?.doc_code || '—'}
+                          </p>
+                          <p className="text-[10px] text-slate-400">{t.issuing_body}</p>
+                        </td>
+                        <td className="p-3.5">
+                          <p className="font-extrabold text-slate-800 dark:text-white leading-snug line-clamp-2">
+                            {t.title}
+                          </p>
+                          {t.required_product && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-1">
+                              Sản phẩm: {t.required_product}
+                            </p>
+                          )}
+                          {t.difficulties && (
+                            <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 line-clamp-1 flex items-center gap-1 font-semibold">
+                              <AlertTriangle size={12} className="shrink-0" /> Khó khăn: {t.difficulties}
+                            </p>
+                          )}
+                        </td>
+                        <td className="p-3.5">
+                          <p className="font-bold text-slate-800 dark:text-white leading-snug">{t.lead_agency_name}</p>
+                          {t.coordinating_agency_names?.length > 0 && (
+                            <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">
+                              PH: {t.coordinating_agency_names.join(', ')}
+                            </p>
+                          )}
+                        </td>
+                        <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
+                          {t.monitor_specialist ? (
+                            <div>
+                              <p className="font-bold text-blue-700 dark:text-blue-400">{t.monitor_specialist.full_name}</p>
+                              {linkCount > 0 && (
+                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[10px] font-bold">
+                                  Đã gắn {linkCount} NV nội bộ
+                                </span>
+                              )}
+                            </div>
+                          ) : canAssign && !t.tracking_closed ? (
+                            <button
+                              onClick={() => onAssignSpecialist(t)}
+                              className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-blue-600 border border-amber-300 hover:border-blue-600 text-amber-800 hover:text-white text-[11px] font-extrabold flex items-center gap-1 transition-colors"
+                            >
+                              <UserCheck size={12} /> + Giao chuyên viên
+                            </button>
+                          ) : (
+                            <span className="text-[11px] italic text-amber-600">Chưa phân công</span>
+                          )}
+                        </td>
+                        <td className="p-3.5">
+                          <p className="font-bold text-slate-800 dark:text-slate-200">{fmtDateVn(t.due_date)}</p>
+                          <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] ${dl.color}`}>
+                            {dl.label}
+                          </span>
+                        </td>
+                        <td className="p-3.5 space-y-1.5">
+                          <span className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${st.color}`}>
+                            {st.label}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex-1 h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                              <div className="h-full bg-blue-600 rounded-full" style={{ width: `${t.progress || 0}%` }} />
+                            </div>
+                            <span className="font-black text-[10px] text-slate-600 dark:text-slate-300">{t.progress || 0}%</span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[10px] text-slate-500">
+                            <span className="flex items-center gap-0.5"><FileText size={11} className="text-indigo-500" /> {repCount} BC</span>
+                            <span className="flex items-center gap-0.5"><Paperclip size={11} className="text-emerald-500" /> {evCount} MC</span>
+                          </div>
+                        </td>
+                        <td className="p-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              onClick={() => onOpenDetail(t.id)}
+                              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-100 text-blue-600"
+                              title="Mở hồ sơ chi tiết"
+                            >
+                              <Eye size={14} />
+                            </button>
+                            {canAssign && !t.tracking_closed && (
+                              <button
+                                onClick={() => onAssignSpecialist(t)}
+                                className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300"
+                                title="Giao chuyên viên theo dõi"
+                              >
+                                <UserCheck size={14} />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                disabled={deletingTaskId === t.id}
+                                onClick={() => onDeleteTask?.(t)}
+                                className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white transition-colors disabled:opacity-50"
+                                title="Xóa nhiệm vụ chỉ đạo"
+                              >
+                                {deletingTaskId === t.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {/* DESKTOP ELECTRONIC LEDGER TABLE (đầy đủ 19 trường theo Mục 7) */}
+          {viewMode === 'full' && (
           <div className="hidden lg:block bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse min-w-[1700px] text-[12px]">
@@ -400,6 +572,7 @@ export default function DirectiveLedgerTab({
               </table>
             </div>
           </div>
+          )}
 
           {/* MOBILE / TABLET CARD LIST (Mục 15: ưu tiên nội dung, thời hạn, trạng thái, thao tác nhanh) */}
           <div className="lg:hidden space-y-3">

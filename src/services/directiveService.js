@@ -770,6 +770,54 @@ export async function compareReportWithAi(payload) {
   return callDirectiveAiApi('directive_compare_report', payload);
 }
 
+/**
+ * Gia hạn thời hạn chính thức có lưu vết (giữ nguyên original_due_date, ghi lịch sử extend_deadline)
+ */
+export async function extendDirectiveDeadline({ directiveTask, newDueDate, reason, docNumber = '', profile }) {
+  if (!directiveTask?.id) throw new Error('Thiếu thông tin nhiệm vụ.');
+  if (!newDueDate) throw new Error('Vui lòng chọn thời hạn mới.');
+  if (!reason || !reason.trim()) throw new Error('Bắt buộc nhập lý do / căn cứ gia hạn.');
+
+  const oldDue = directiveTask.due_date || null;
+  const originalDue = directiveTask.original_due_date || oldDue || newDueDate;
+  const extLine = `[Gia hạn ${new Date().toLocaleDateString('vi-VN')}] ${oldDue || 'Chưa đặt'} → ${newDueDate}${docNumber ? ` (VB: ${docNumber})` : ''}: ${reason.trim()}`;
+  const mergedFollowup = [directiveTask.followup_notes, extLine].filter(Boolean).join('\n');
+
+  const { data, error } = await supabase
+    .from('directive_tasks')
+    .update({
+      due_date: newDueDate,
+      original_due_date: originalDue,
+      followup_notes: mergedFollowup,
+    })
+    .eq('id', directiveTask.id)
+    .select('*')
+    .single();
+  if (error) throw error;
+
+  await supabase.from('directive_audit_logs').insert({
+    directive_task_id: directiveTask.id,
+    actor_id: profile?.id || null,
+    actor_name: profile?.full_name || profile?.email || 'Người dùng',
+    actor_role: profile?.role || 'user',
+    action_type: 'extend_deadline',
+    summary: `Gia hạn nhiệm vụ [${directiveTask.task_code}] từ ${oldDue || '—'} sang ${newDueDate}${docNumber ? ` (VB: ${docNumber})` : ''}. Lý do: ${reason.trim()}`,
+    before_data: { due_date: oldDue, original_due_date: originalDue },
+    after_data: { due_date: newDueDate, reason: reason.trim(), doc_number: docNumber || null },
+  });
+
+  await writeLog({
+    actorId: profile?.id,
+    actorName: profile?.full_name,
+    actorRole: profile?.role,
+    action: 'Gia hạn nhiệm vụ chỉ đạo',
+    taskCode: directiveTask.task_code,
+    note: extLine,
+  });
+
+  return data;
+}
+
 export async function reviewDirectiveReport({ reportId, directiveTaskId, reviewStatus, reviewerNotes, profile }) {
   const { data, error } = await supabase
     .from('directive_reports')

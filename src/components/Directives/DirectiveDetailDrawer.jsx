@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import {
   X, FileText, UserCheck, Link2, Upload, Sparkles, CheckCircle2, RotateCcw,
   AlertTriangle, Clock, ShieldCheck, ExternalLink, Copy, Loader2, Edit2,
-  Paperclip, Send, History, Lock, ShieldAlert, Scale,
+  Paperclip, Send, History, Lock, ShieldAlert, Scale, Download, CalendarClock,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../lib/supabase';
@@ -20,19 +20,24 @@ import {
   AI_ASSESSMENT_MAP,
   DIRECTIVE_STATUS_MAP,
   SECURITY_LEVELS,
+  checkClientDocumentSecurity,
+  extractTextFromFile,
   fmtDateVn,
   getDirectiveDeadlineState,
+  readFileAsBase64,
 } from '../../lib/directiveConstants';
 import {
   addDirectiveEvidence,
   approveAndCloseDirectiveTask,
   compareReportWithAi,
   draftUrgeWithAi,
+  extendDirectiveDeadline,
   reopenDirectiveTask,
   reviewDirectiveReport,
   submitDirectiveReport,
   updateDirectiveTask,
 } from '../../services/directiveService';
+import { exportUrgeDraftDocx } from '../../utils/exportDirectiveDocx';
 import AssignSpecialistModal from './AssignSpecialistModal';
 
 export default function DirectiveDetailDrawer({
@@ -93,6 +98,14 @@ export default function DirectiveDetailDrawer({
   // AI Draft Urge
   const [urgeDraft, setUrgeDraft] = useState('');
   const [draftingUrge, setDraftingUrge] = useState(false);
+
+  // Formal Deadline Extension
+  const [extNewDueDate, setExtNewDueDate] = useState('');
+  const [extDocNumber, setExtDocNumber] = useState('');
+  const [extReason, setExtReason] = useState('');
+  const [extending, setExtending] = useState(false);
+  const [reportExtractedText, setReportExtractedText] = useState('');
+  const [autoCompareOnSubmit, setAutoCompareOnSubmit] = useState(true);
 
   const loadDossier = useCallback(async () => {
     if (!taskId) return;
@@ -204,20 +217,88 @@ export default function DirectiveDetailDrawer({
     }
   };
 
+  const handleReportFileSelect = async (file) => {
+    setReportFile(file || null);
+    setReportExtractedText('');
+    if (!file) return;
+    try {
+      const txt = await extractTextFromFile(file);
+      if (txt) {
+        setReportExtractedText(txt);
+        setReportForm((prev) => ({
+          ...prev,
+          summary: prev.summary.trim() ? prev.summary : txt.slice(0, 4000),
+        }));
+        toast.success(`Đã tự động đọc nội dung từ tệp "${file.name}"`);
+      }
+    } catch {
+      // PDF sẽ được đọc trực tiếp bằng Gemini multimodal khi gửi
+    }
+  };
+
   const handleSubmitReport = async (e) => {
     e.preventDefault();
-    if (!reportForm.summary.trim()) return toast.error('Vui lòng nhập tóm tắt kết quả thực hiện.');
+    const effectiveSummary =
+      reportForm.summary.trim() ||
+      reportExtractedText.trim() ||
+      (reportFile ? `Báo cáo kết quả theo tệp đính kèm: ${reportFile.name}` : '');
+
+    if (!effectiveSummary) {
+      return toast.error('Vui lòng nhập nội dung báo cáo hoặc chọn tệp báo cáo (PDF/Word/Excel).');
+    }
+
     setSubmittingReport(true);
     try {
-      await submitDirectiveReport({
+      const { report } = await submitDirectiveReport({
         directiveTask: task,
-        payload: reportForm,
+        payload: { ...reportForm, summary: effectiveSummary },
         evidenceFile: reportFile,
         profile,
       });
       toast.success('Đã tiếp nhận báo cáo kết quả (trạng thái: Chờ kiểm tra)');
+
+      // Nếu bật tự động AI đối chiếu ngay & tệp không thuộc diện MẬT -> gửi luôn file PDF/text cho AI đọc & đối chiếu!
+      if (autoCompareOnSubmit && report?.id) {
+        const sec = checkClientDocumentSecurity({
+          securityLevel: reportForm.security_level,
+          fileName: reportFile?.name || '',
+          text: effectiveSummary,
+        });
+        if (!sec.isSecret) {
+          let fileData = null;
+          let mimeType = '';
+          if (
+            reportFile &&
+            !reportExtractedText &&
+            reportFile.size <= 3.5 * 1024 * 1024 &&
+            (reportFile.type === 'application/pdf' || reportFile.type?.startsWith('image/'))
+          ) {
+            fileData = await readFileAsBase64(reportFile);
+            mimeType = reportFile.type;
+          }
+          try {
+            await compareReportWithAi({
+              reportId: report.id,
+              directiveTaskId: task.id,
+              reportNumber: reportForm.report_number,
+              reportDate: reportForm.report_date,
+              agencyName: task.lead_agency_name,
+              reportText: reportExtractedText || effectiveSummary,
+              fileData,
+              mimeType,
+              securityLevel: reportForm.security_level,
+              allowAiProcessing: true,
+            });
+            toast.success('AI đã đọc báo cáo và lập bảng đối chiếu từng yêu cầu & minh chứng');
+          } catch (aiErr) {
+            toast.error(`Đã lưu báo cáo nhưng AI đối chiếu lỗi: ${aiErr.message}`);
+          }
+        }
+      }
+
       setShowReportForm(false);
       setReportFile(null);
+      setReportExtractedText('');
       setReportForm({
         report_number: '',
         report_date: new Date().toISOString().slice(0, 10),
@@ -233,6 +314,32 @@ export default function DirectiveDetailDrawer({
       toast.error(err.message);
     } finally {
       setSubmittingReport(false);
+    }
+  };
+
+  const handleExtendDeadline = async (e) => {
+    e.preventDefault();
+    if (!extNewDueDate) return toast.error('Vui lòng chọn thời hạn mới.');
+    if (!extReason.trim()) return toast.error('Bắt buộc nhập lý do / căn cứ gia hạn.');
+    setExtending(true);
+    try {
+      await extendDirectiveDeadline({
+        directiveTask: task,
+        newDueDate: extNewDueDate,
+        reason: extReason,
+        docNumber: extDocNumber,
+        profile,
+      });
+      toast.success(`Đã gia hạn nhiệm vụ sang ngày ${fmtDateVn(extNewDueDate)} (đã lưu vết lịch sử)`);
+      setExtNewDueDate('');
+      setExtDocNumber('');
+      setExtReason('');
+      loadDossier();
+      onChanged?.();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setExtending(false);
     }
   };
 
@@ -510,6 +617,11 @@ export default function DirectiveDetailDrawer({
                         <p className="text-[10px] font-black uppercase text-slate-400">Ngày giao / Thời hạn</p>
                         <p className="font-medium text-slate-700 dark:text-slate-300 mt-0.5">
                           {fmtDateVn(task.assigned_date)} → <strong>{fmtDateVn(task.due_date)}</strong>
+                          {task.original_due_date && task.due_date && task.original_due_date !== task.due_date && (
+                            <span className="ml-1.5 text-[11px] text-amber-700 dark:text-amber-400 font-bold">
+                              (Hạn gốc: {fmtDateVn(task.original_due_date)} • Đã gia hạn {auditLogs.filter((l) => l.action_type === 'extend_deadline').length || 1} lần)
+                            </span>
+                          )}
                         </p>
                       </div>
                       <div>
@@ -739,24 +851,33 @@ export default function DirectiveDetailDrawer({
                           </div>
                         </div>
                         <div>
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Nội dung kết quả thực hiện *</label>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Nội dung kết quả thực hiện (tự điền khi chọn tệp Word/Excel, hoặc để trống nếu tải tệp PDF cho AI tự đọc)
+                          </label>
                           <textarea
                             rows={4}
-                            required
                             className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[12px]"
                             value={reportForm.summary}
                             onChange={(e) => setReportForm({ ...reportForm, summary: e.target.value })}
-                            placeholder="Dán nội dung báo cáo kết quả, số liệu đạt được, sản phẩm đã hoàn thành..."
+                            placeholder="Dán nội dung báo cáo hoặc chỉ cần chọn tệp PDF/Word báo cáo bên dưới..."
                           />
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Đính kèm tệp minh chứng (phi mật)</label>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Tải tệp báo cáo / minh chứng (PDF, DOCX, XLSX, TXT — phi mật)
+                            </label>
                             <input
                               type="file"
-                              onChange={(e) => setReportFile(e.target.files?.[0] || null)}
+                              accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.png,.jpg,.jpeg"
+                              onChange={(e) => handleReportFileSelect(e.target.files?.[0] || null)}
                               className="w-full text-[12px]"
                             />
+                            {reportFile && (
+                              <p className="text-[11px] text-emerald-600 font-bold mt-1">
+                                ✓ Đã chọn: {reportFile.name} {reportExtractedText ? '(đã trích xuất nội dung)' : '(AI sẽ đọc trực tiếp tệp)'}
+                              </p>
+                            )}
                           </div>
                           <div>
                             <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Phạm vi bảo mật tệp</label>
@@ -771,6 +892,17 @@ export default function DirectiveDetailDrawer({
                             </select>
                           </div>
                         </div>
+                        {!['mat', 'toi_mat', 'tuyet_mat'].includes(reportForm.security_level) && (
+                          <label className="flex items-center gap-2 text-[12px] font-bold text-indigo-700 dark:text-indigo-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={autoCompareOnSubmit}
+                              onChange={(e) => setAutoCompareOnSubmit(e.target.checked)}
+                              className="w-4 h-4 rounded text-indigo-600"
+                            />
+                            Tự động chạy AI đọc tệp &amp; đối chiếu từng yêu cầu ngay sau khi gửi báo cáo
+                          </label>
+                        )}
                         <div className="flex justify-end gap-2">
                           <button type="button" onClick={() => setShowReportForm(false)} className="px-3.5 py-2 rounded-xl border text-[12px] font-bold">
                             Hủy
@@ -781,7 +913,7 @@ export default function DirectiveDetailDrawer({
                             className="px-4 py-2 rounded-xl bg-blue-600 text-white text-[12px] font-bold flex items-center gap-1.5"
                           >
                             {submittingReport && <Loader2 size={13} className="animate-spin" />}
-                            Gửi báo cáo
+                            {autoCompareOnSubmit ? 'Gửi báo cáo & AI đối chiếu ngay' : 'Gửi báo cáo'}
                           </button>
                         </div>
                       </form>
@@ -1028,15 +1160,84 @@ export default function DirectiveDetailDrawer({
                             <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 prose prose-sm dark:prose-invert max-w-none text-[13px]">
                               <ReactMarkdown>{urgeDraft}</ReactMarkdown>
                             </div>
-                            <button
-                              onClick={() => { navigator.clipboard.writeText(urgeDraft); toast.success('Đã sao chép dự thảo đôn đốc'); }}
-                              className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1.5"
-                            >
-                              <Copy size={12} /> Sao chép dự thảo
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                onClick={() => {
+                                  exportUrgeDraftDocx({ task, draftMarkdown: urgeDraft });
+                                  toast.success('Đã tải file Word (.docx) chuẩn thể thức văn bản Đảng');
+                                }}
+                                className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold flex items-center gap-1.5"
+                              >
+                                <Download size={12} /> Tải file Word (.docx) chuẩn văn bản Đảng
+                              </button>
+                              <button
+                                onClick={() => { navigator.clipboard.writeText(urgeDraft); toast.success('Đã sao chép dự thảo đôn đốc'); }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1.5"
+                              >
+                                <Copy size={12} /> Sao chép nội dung
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
+                    )}
+
+                    {/* Gia hạn thời hạn chính thức (giữ hạn gốc + lưu vết lịch sử) */}
+                    {(canManage || canApprove) && !task.tracking_closed && (
+                      <form
+                        onSubmit={handleExtendDeadline}
+                        className="p-4 rounded-2xl border border-blue-200 dark:border-blue-800/50 bg-blue-50/40 dark:bg-blue-900/10 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-[13px] font-black text-slate-800 dark:text-white flex items-center gap-1.5">
+                            <CalendarClock size={16} className="text-blue-600" /> Gia hạn thời hạn chính thức (có lưu vết)
+                          </h4>
+                          <span className="text-[11px] text-slate-500">
+                            Hạn gốc: <strong>{fmtDateVn(task.original_due_date || task.due_date)}</strong> • Hiện tại: <strong>{fmtDateVn(task.due_date)}</strong>
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Thời hạn mới *</label>
+                            <input
+                              type="date"
+                              required
+                              value={extNewDueDate}
+                              onChange={(e) => setExtNewDueDate(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[12px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Số văn bản cho phép gia hạn</label>
+                            <input
+                              value={extDocNumber}
+                              onChange={(e) => setExtDocNumber(e.target.value)}
+                              placeholder="VD: 120-CV/VPĐU (nếu có)"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[12px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Lý do gia hạn *</label>
+                            <input
+                              required
+                              value={extReason}
+                              onChange={(e) => setExtReason(e.target.value)}
+                              placeholder="Nêu rõ lý do/ý kiến Thường trực..."
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[12px]"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="submit"
+                            disabled={extending}
+                            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-bold flex items-center gap-1.5"
+                          >
+                            {extending ? <Loader2 size={13} className="animate-spin" /> : <CalendarClock size={13} />}
+                            Xác nhận gia hạn
+                          </button>
+                        </div>
+                      </form>
                     )}
 
                     {/* Xác nhận hoàn thành & Kết thúc theo dõi (Mục 6 & 14) */}

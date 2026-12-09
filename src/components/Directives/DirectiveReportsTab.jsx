@@ -4,11 +4,12 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import {
   FileBarChart2, Sparkles, Download, Loader2, RefreshCw, Info,
-  Calendar, Building2, Users, ClipboardCheck, AlertTriangle,
+  Calendar, Building2, Users, ClipboardCheck, AlertTriangle, FileText,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchExecutiveReport } from '../../services/directiveService';
 import { ISSUING_BODIES, fmtDateVn } from '../../lib/directiveConstants';
+import { exportDirectiveReportDocx } from '../../utils/exportDirectiveDocx';
 
 const REPORT_TYPES = [
   { id: 'daily', label: 'Báo cáo nhanh hằng ngày', icon: Calendar },
@@ -232,6 +233,17 @@ export default function DirectiveReportsTab({ onOpenTask }) {
             >
               {loadingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
               AI tổng hợp lời văn
+            </button>
+            <button
+              onClick={() => {
+                if (!data) return;
+                exportDirectiveReportDocx({ reportType, data });
+                toast.success('Đã xuất file Word (.docx) chuẩn thể thức văn bản Đảng');
+              }}
+              disabled={!data}
+              className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-[12px] font-bold flex items-center gap-1.5"
+            >
+              <FileText size={13} /> Xuất Word (.docx)
             </button>
             <button
               onClick={handleExportExcel}

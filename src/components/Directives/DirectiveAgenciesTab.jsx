@@ -72,8 +72,13 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
   const handleSaveDrive = async () => {
     setSavingDrive(true);
     try {
-      await saveDirectiveSystemSetting('gdrive_source', driveCfg, profile?.id);
-      toast.success('Đã lưu cấu hình thư mục Google Drive nguồn');
+      const raw = String(driveCfg.folder_id || '').trim();
+      const match = raw.match(/\/folders\/([a-zA-Z0-9_-]{10,})/) || raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+      const cleanFolderId = match ? match[1] : raw;
+      const nextCfg = { ...driveCfg, folder_id: cleanFolderId, enabled: Boolean(cleanFolderId) };
+      await saveDirectiveSystemSetting('gdrive_source', nextCfg, profile?.id);
+      setDriveCfg(nextCfg);
+      toast.success(`Đã lưu thư mục Google Drive nguồn (ID: ${cleanFolderId || 'trống'})`);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -93,16 +98,16 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
             <Cloud size={16} className="text-blue-600" /> Kết nối thư mục Google Drive nguồn văn bản đầu vào (tùy chọn)
           </h3>
           <p className="text-[11px] text-slate-500">
-            Chỉ kết nối thư mục chứa văn bản KHÔNG MẬT. Cần thiết lập biến môi trường <code>GOOGLE_DRIVE_API_KEY</code> hoặc <code>GOOGLE_DRIVE_ACCESS_TOKEN</code> trên Vercel.
+            Chỉ kết nối thư mục chứa văn bản KHÔNG MẬT. Có thể dán trực tiếp link thư mục Google Drive hoặc Folder ID. Trên Vercel cần thêm <code>GOOGLE_SERVICE_ACCOUNT_JSON</code> (khuyên dùng cho thư mục riêng tư) hoặc <code>GOOGLE_DRIVE_API_KEY</code> (cho thư mục chia sẻ xem bằng liên kết).
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Google Drive Folder ID</label>
+              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Link hoặc Folder ID Google Drive</label>
               <input
                 className={inputCls}
                 value={driveCfg.folder_id || ''}
                 onChange={(e) => setDriveCfg({ ...driveCfg, folder_id: e.target.value })}
-                placeholder="VD: 1AbCdEfGhIjKlMnOpQrStUvWxYz"
+                placeholder="Dán link https://drive.google.com/... hoặc ID"
               />
             </div>
             <div>

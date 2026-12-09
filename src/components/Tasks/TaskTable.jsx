@@ -1,5 +1,5 @@
 import React, { memo, useState, useRef, useEffect } from 'react';
-import { SlidersHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Eye, CheckCircle, Star, Edit2, Trash2, AlertTriangle, Flag as FlagIcon, Settings2, Check, X, Paperclip } from 'lucide-react';
+import { SlidersHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Eye, CheckCircle, Star, Edit2, Trash2, AlertTriangle, Flag as FlagIcon, Settings2, Check, X, Paperclip, ChevronDown, ChevronUp } from 'lucide-react';
 import { getTaskRisk } from '../../utils/taskAnalytics';
 import { StatusBadge, PriorityBadge, ScoreBadge, EvaluationStatusBadge } from './TaskBadges';
 import toast from 'react-hot-toast';
@@ -134,7 +134,13 @@ export default function TaskTable({
 
   const [showColumnSettings, setShowColumnSettings] = useState(false);
   const [activeFileTaskId, setActiveFileTaskId] = useState(null);
+  const [expandedDescIds, setExpandedDescIds] = useState({});
   const settingsRef = useRef(null);
+
+  const toggleDescExpand = (e, taskId) => {
+    e.stopPropagation();
+    setExpandedDescIds(prev => ({ ...prev, [taskId]: !prev[taskId] }));
+  };
 
   useEffect(() => {
     localStorage.setItem(LS_WIDTHS, JSON.stringify(widths));
@@ -492,12 +498,42 @@ export default function TaskTable({
                                 {task.title}
                               </span>
                             );
-                          case 'description':
+                          case 'description': {
+                            if (!task.description) {
+                              return <span className="text-slate-300 dark:text-slate-700 italic">—</span>;
+                            }
+                            const isLong = task.description.length > 110 || task.description.includes('\n');
+                            const isExpanded = Boolean(expandedDescIds[task.id]);
                             return (
-                              <span className="block whitespace-normal break-words leading-relaxed text-slate-500" title={task.description}>
-                                {task.description || <span className="text-slate-300 dark:text-slate-700 italic">—</span>}
-                              </span>
+                              <div className="space-y-1">
+                                <div
+                                  className={`whitespace-pre-line break-words leading-relaxed text-slate-600 dark:text-slate-300 ${
+                                    isExpanded ? '' : 'line-clamp-3'
+                                  }`}
+                                  title={isExpanded ? undefined : task.description}
+                                >
+                                  {task.description}
+                                </div>
+                                {isLong && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => toggleDescExpand(e, task.id)}
+                                    className="inline-flex items-center gap-0.5 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:text-blue-700 hover:underline focus:outline-none"
+                                  >
+                                    {isExpanded ? (
+                                      <>
+                                        Thu gọn <ChevronUp size={12} />
+                                      </>
+                                    ) : (
+                                      <>
+                                        Xem thêm <ChevronDown size={12} />
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                              </div>
                             );
+                          }
                           case 'expected_output':
                             return (
                               <span className="block whitespace-normal break-words text-slate-500" title={task.expected_output}>

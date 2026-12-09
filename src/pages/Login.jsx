@@ -104,7 +104,7 @@ export default function Login() {
       {/* Footer đơn vị & phiên bản */}
       <div className="mt-6 text-center">
         <p className="text-[13px] font-bold text-[#94a3b8]">Phát triển bởi Văn phòng Đảng ủy © 2026</p>
-        <p className="text-[12px] font-semibold text-[#cbd5e1] mt-0.5">Phiên bản 6.2</p>
+        <p className="text-[12px] font-semibold text-[#cbd5e1] mt-0.5">Phiên bản 7.0</p>
       </div>
     </div>
   );

@@ -205,12 +205,20 @@ export async function intakeDirectiveDocument({
   return { document: insertedDoc, fileBase64, extractedText: finalText, blockedSecurity: false, isDuplicate: false };
 }
 
-export async function analyzeDocumentWithAi({ documentId, fileData = null, mimeType = '', extractedText = '', forceReanalyze = false }) {
+export async function analyzeDocumentWithAi({
+  documentId,
+  fileData = null,
+  mimeType = '',
+  extractedText = '',
+  allowAiProcessing = false,
+  forceReanalyze = false,
+}) {
   return callDirectiveAiApi('directive_analyze_document', {
     documentId,
     fileData,
     mimeType,
     extractedText,
+    allowAiProcessing,
     forceReanalyze,
   });
 }

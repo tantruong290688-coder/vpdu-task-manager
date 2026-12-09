@@ -1,5 +1,6 @@
 import { callGemini, parseAiJson } from './geminiClient.js';
 import { computeDocumentFingerprint, evaluateDocumentSecurity } from './security.js';
+import { downloadDriveFileAsBase64 } from './gdriveSync.js';
 
 const VALID_DOC_CLASSES = new Set([
   'new_directive',
@@ -65,13 +66,19 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
   }
 
   const effectiveSecurityLevel = existingDoc?.security_level || securityLevel;
-  const effectiveAllowAi = existingDoc ? Boolean(existingDoc.allow_ai_processing) : Boolean(allowAiProcessing);
+  // Nếu tài liệu đang tồn tại trong kho ở trạng thái phi mật và người dùng xác nhận tường minh allowAiProcessing = true
+  const userConfirmedAi = Boolean(allowAiProcessing);
+  const effectiveAllowAi = existingDoc
+    ? Boolean(existingDoc.allow_ai_processing) || userConfirmedAi
+    : userConfirmedAi;
   const effectiveDocCode = existingDoc?.doc_code || docCode || '';
   const effectiveTitle = existingDoc?.title || title || fileName || 'Văn bản chưa đặt tiêu đề';
   const effectiveAuthority = existingDoc?.issuing_authority || issuingAuthority || '';
   const effectiveIssuedDate = existingDoc?.issued_date || issuedDate || null;
   const effectiveText = extractedText || existingDoc?.extracted_text || summary || '';
   const effectiveFileName = existingDoc?.file_name || fileName || '';
+  let effectiveFileData = fileData || null;
+  const effectiveMimeType = mimeType || existingDoc?.mime_type || 'application/pdf';
 
   // 2. KIỂM TRA BẢO MẬT BẮT BUỘC TRƯỚC KHI GỬI AI
   const secCheck = evaluateDocumentSecurity({
@@ -102,13 +109,40 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
     };
   }
 
+  // Nếu người dùng vừa xác nhận phi mật cho văn bản trong kho -> lưu dấu vết xác nhận bảo mật
+  if (existingDoc && !existingDoc.allow_ai_processing && userConfirmedAi) {
+    await db
+      .from('directive_documents')
+      .update({
+        allow_ai_processing: true,
+        security_checked_by: profile.id,
+        security_checked_at: new Date().toISOString(),
+      })
+      .eq('id', existingDoc.id);
+  }
+
+  // Nếu là tệp PDF/Ảnh đồng bộ từ Google Drive chưa có text trích xuất -> tải trực tiếp bytes từ Drive để Gemini đọc
+  if (
+    !effectiveFileData &&
+    !effectiveText &&
+    existingDoc?.source_type === 'gdrive' &&
+    existingDoc?.external_source_id &&
+    (effectiveMimeType === 'application/pdf' || effectiveMimeType.startsWith('image/'))
+  ) {
+    try {
+      effectiveFileData = await downloadDriveFileAsBase64(existingDoc.external_source_id);
+    } catch (dlErr) {
+      console.warn('[documentAnalyzer] Drive PDF download fallback:', dlErr?.message);
+    }
+  }
+
   // 3. TÍNH SHA-256 + CHỮ KÝ CHUẨN HÓA ĐỂ CHỐNG TRÙNG LẶP & GHI NHỚ PHÂN TÍCH
   const { contentSha256, normalizedSignature } = computeDocumentFingerprint({
     docCode: effectiveDocCode,
     issuedDate: effectiveIssuedDate,
     issuingAuthority: effectiveAuthority,
     extractedText: effectiveText,
-    fileBase64: fileData,
+    fileBase64: effectiveFileData,
     title: effectiveTitle,
   });
 
@@ -319,8 +353,8 @@ ${JSON.stringify(closedTasks)}
   try {
     const { text: aiText, model } = await callGemini({
       prompt,
-      fileData: fileData || null,
-      mimeType: mimeType || 'application/pdf',
+      fileData: effectiveFileData || null,
+      mimeType: effectiveMimeType || 'application/pdf',
       temperature: 0.15,
       maxOutputTokens: 6144,
       modelPriority: 'smart',

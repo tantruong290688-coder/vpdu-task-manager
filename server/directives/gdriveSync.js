@@ -76,6 +76,33 @@ async function getServiceAccountAccessToken(rawJson) {
 }
 
 /**
+ * Tải tệp phi mật (PDF/ảnh) từ Google Drive dưới dạng base64 để Gemini đọc trực tiếp
+ * (giới hạn an toàn <= 8MB, chỉ gọi sau khi đã kiểm tra không phải tài liệu mật)
+ */
+export async function downloadDriveFileAsBase64(fileId) {
+  if (!fileId) return null;
+  const serviceAccountJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+  const staticAccessToken = process.env.GOOGLE_DRIVE_ACCESS_TOKEN || '';
+  const apiKey = process.env.GOOGLE_DRIVE_API_KEY || '';
+
+  let accessToken = staticAccessToken;
+  if (serviceAccountJson) {
+    accessToken = await getServiceAccountAccessToken(serviceAccountJson);
+  }
+  if (!accessToken && !apiKey) return null;
+
+  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+  const keyParam = !accessToken && apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media${keyParam}`;
+
+  const r = await fetch(url, { headers });
+  if (!r.ok) return null;
+  const arrBuf = await r.arrayBuffer();
+  if (arrBuf.byteLength > 8 * 1024 * 1024) return null;
+  return Buffer.from(arrBuf).toString('base64');
+}
+
+/**
  * Tải nội dung văn bản phi mật từ Google Drive để AI phân tích được ngữ nghĩa
  */
 async function fetchDriveFileText({ file, apiKey, accessToken }) {

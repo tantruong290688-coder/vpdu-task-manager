@@ -132,11 +132,22 @@ export default function DirectiveDocumentsTab({
     if (['mat', 'toi_mat', 'tuyet_mat'].includes(doc.security_level)) {
       return toast.error('Tài liệu mật: hệ thống tuyệt đối chặn gửi tới AI API.');
     }
+
+    let confirmAllow = Boolean(doc.allow_ai_processing);
+    if (!confirmAllow) {
+      const ok = window.confirm(
+        `Xác nhận phạm vi bảo mật cho văn bản:\n"${doc.title}"\n\nVăn bản này KHÔNG thuộc bí mật nhà nước và được phép gửi AI đọc, phân loại, bóc tách nhiệm vụ?`
+      );
+      if (!ok) return;
+      confirmAllow = true;
+    }
+
     setAnalyzingId(doc.id);
     try {
       const res = await analyzeDocumentWithAi({
         documentId: doc.id,
-        extractedText: doc.extracted_text || doc.summary || doc.title,
+        extractedText: doc.extracted_text || '',
+        allowAiProcessing: confirmAllow,
         forceReanalyze,
       });
       if (res.blocked) {
@@ -557,7 +568,11 @@ export default function DirectiveDocumentsTab({
                         className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
                       >
                         {analyzingId === doc.id ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                        {doc.ai_status === 'completed' || doc.ai_status === 'confirmed' ? 'Xem cache AI' : 'AI phân tích'}
+                        {doc.ai_status === 'completed' || doc.ai_status === 'confirmed'
+                          ? 'Xem cache AI'
+                          : !doc.allow_ai_processing
+                          ? 'Xác nhận phi mật & AI phân tích'
+                          : 'AI phân tích'}
                       </button>
                     )}
                   </div>

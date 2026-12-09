@@ -338,6 +338,68 @@ export async function updateDirectiveTask(taskId, updates) {
 }
 
 /**
+ * Xóa nhiệm vụ chỉ đạo khỏi Sổ theo dõi (chỉ admin / manager / can_manage_directives theo RLS).
+ * - Dọn tệp minh chứng tải lên riêng của nhiệm vụ (nếu có).
+ * - Chỉ gỡ liên kết với nhiệm vụ nội bộ (không xóa nhiệm vụ nội bộ trong public.tasks).
+ * - Lưu vết vào directive_audit_logs & activity_logs.
+ */
+export async function deleteDirectiveTask({ task, profile }) {
+  if (!task?.id) throw new Error('Thiếu mã nhiệm vụ chỉ đạo cần xóa.');
+
+  // 1. Dọn tệp minh chứng riêng của nhiệm vụ trên R2/MinIO (không đụng tệp thuộc kho văn bản nguồn)
+  try {
+    const { data: evs } = await supabase
+      .from('directive_evidences')
+      .select('storage_path, storage_bucket, document_id')
+      .eq('directive_task_id', task.id)
+      .is('document_id', null);
+
+    for (const ev of evs || []) {
+      if (ev.storage_path && ev.storage_bucket) {
+        try {
+          await deleteFileFromExternalStorage(ev.storage_path, ev.storage_bucket);
+        } catch (stErr) {
+          console.warn('[deleteDirectiveTask] Evidence storage cleanup warning:', stErr?.message);
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('[deleteDirectiveTask] Evidence fetch warning:', e?.message);
+  }
+
+  // 2. Xóa bản ghi nhiệm vụ chỉ đạo (RLS kiểm tra phân quyền tại DB)
+  const { error } = await supabase.from('directive_tasks').delete().eq('id', task.id);
+  if (error) throw error;
+
+  // 3. Ghi nhật ký kiểm toán
+  await supabase.from('directive_audit_logs').insert({
+    actor_id: profile?.id || null,
+    actor_name: profile?.full_name || profile?.email || 'Người dùng',
+    actor_role: profile?.role || 'user',
+    action_type: 'delete_task',
+    summary: `Xóa nhiệm vụ chỉ đạo [${task.task_code}] ${task.title}`,
+    before_data: {
+      id: task.id,
+      task_code: task.task_code,
+      title: task.title,
+      lead_agency_name: task.lead_agency_name,
+      business_status: task.business_status,
+    },
+  });
+
+  await writeLog({
+    actorId: profile?.id,
+    actorName: profile?.full_name,
+    actorRole: profile?.role,
+    action: 'Xóa nhiệm vụ chỉ đạo',
+    taskCode: task.task_code,
+    note: `Đã xóa nhiệm vụ [${task.task_code}] (${task.lead_agency_name}): ${task.title}`,
+  });
+
+  return true;
+}
+
+/**
  * Mục 3: Chức năng "Giao chuyên viên theo dõi"
  * - Cập nhật monitor_specialist_id trên nhiệm vụ chỉ đạo
  * - Tùy chọn tạo Nhiệm vụ nội bộ tương ứng trong bảng public.tasks và liên kết qua directive_task_internal_links

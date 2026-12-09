@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import {
   Landmark, BookOpen, FileUp, BellRing, FileBarChart2, Building2, AlertTriangle,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { deleteDirectiveTask } from '../services/directiveService';
 import {
   useDirectiveAgencies,
   useDirectiveDocuments,
@@ -22,6 +25,7 @@ import DirectiveDetailDrawer from '../components/Directives/DirectiveDetailDrawe
 import AssignSpecialistModal from '../components/Directives/AssignSpecialistModal';
 
 export default function Directives() {
+  const { profile } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
@@ -34,6 +38,7 @@ export default function Directives() {
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState(null);
   const [assigningTask, setAssigningTask] = useState(null);
+  const [deletingTaskId, setDeletingTaskId] = useState(null);
 
   const handleFiltersChange = (nextFilters) => {
     const { quickFilter, ...rest } = nextFilters;
@@ -73,6 +78,25 @@ export default function Directives() {
     if (id) next.set('open', id);
     else next.delete('open');
     setSearchParams(next, { replace: true });
+  };
+
+  const handleDeleteTask = async (task) => {
+    const ok = window.confirm(
+      `Bạn có chắc muốn xóa nhiệm vụ chỉ đạo [${task.task_code}]?\n"${task.title}"\n\nLưu ý: Báo cáo, minh chứng riêng và lịch nhắc việc của nhiệm vụ này sẽ bị xóa theo. Nhiệm vụ nội bộ liên kết (nếu có) vẫn được giữ nguyên.`
+    );
+    if (!ok) return;
+
+    setDeletingTaskId(task.id);
+    try {
+      await deleteDirectiveTask({ task, profile });
+      if (openTaskId === task.id) handleOpenDetail(null);
+      toast.success(`Đã xóa nhiệm vụ chỉ đạo [${task.task_code}]`);
+      invalidateAll();
+    } catch (err) {
+      toast.error(err.message || 'Không thể xóa nhiệm vụ chỉ đạo (yêu cầu quyền Lãnh đạo VP/quản trị phân hệ)');
+    } finally {
+      setDeletingTaskId(null);
+    }
   };
 
   const pendingProposalsCount = (proposalsQuery.data || []).length;
@@ -172,6 +196,8 @@ export default function Directives() {
             setIsTaskModalOpen(true);
           }}
           onAssignSpecialist={(t) => setAssigningTask(t)}
+          onDeleteTask={handleDeleteTask}
+          deletingTaskId={deletingTaskId}
           onRefresh={invalidateAll}
         />
       )}

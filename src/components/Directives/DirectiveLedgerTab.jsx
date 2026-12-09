@@ -3,11 +3,11 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import {
   Search, Plus, Download, Eye, UserCheck, Lock, AlertTriangle,
-  FileText, Paperclip, Filter, RefreshCw,
+  FileText, Paperclip, Filter, RefreshCw, Trash2, Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
-import { canAssignDirectiveSpecialist } from '../../lib/permissions';
+import { canAssignDirectiveSpecialist, canManageDirectives } from '../../lib/permissions';
 import {
   DIRECTIVE_STATUS_MAP,
   ISSUING_BODIES,
@@ -37,6 +37,8 @@ export default function DirectiveLedgerTab({
   onOpenDetail,
   onCreateNew,
   onAssignSpecialist,
+  onDeleteTask,
+  deletingTaskId = null,
   onRefresh,
 }) {
   const { profile } = useAuth();
@@ -44,6 +46,7 @@ export default function DirectiveLedgerTab({
 
   const canCreate = profile?.role !== 'viewer' && profile?.role !== 'agency';
   const canAssign = canAssignDirectiveSpecialist(profile);
+  const canDelete = canManageDirectives(profile);
   const specialists = profiles.filter((p) => ['specialist', 'staff', 'manager', 'admin'].includes(p.role));
 
   const exportExcel = async () => {
@@ -252,7 +255,7 @@ export default function DirectiveLedgerTab({
                     <th className="p-3 w-[130px]">Báo cáo & Minh chứng</th>
                     <th className="p-3 w-[170px]">Thẩm định / Đôn đốc</th>
                     <th className="p-3 w-[180px]">Khó khăn / Đề xuất</th>
-                    <th className="p-3 text-right sticky right-0 bg-slate-100 dark:bg-slate-800 z-10 w-[110px]">Thao tác</th>
+                    <th className="p-3 text-right sticky right-0 bg-slate-100 dark:bg-slate-800 z-10 w-[135px]">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -378,6 +381,16 @@ export default function DirectiveLedgerTab({
                                 <UserCheck size={14} />
                               </button>
                             )}
+                            {canDelete && (
+                              <button
+                                disabled={deletingTaskId === t.id}
+                                onClick={() => onDeleteTask?.(t)}
+                                className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white transition-colors disabled:opacity-50"
+                                title="Xóa nhiệm vụ chỉ đạo"
+                              >
+                                {deletingTaskId === t.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -427,6 +440,15 @@ export default function DirectiveLedgerTab({
                           className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1"
                         >
                           <UserCheck size={12} /> Giao CV
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          disabled={deletingTaskId === t.id}
+                          onClick={() => onDeleteTask?.(t)}
+                          className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 text-red-600 dark:text-red-400 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                        >
+                          {deletingTaskId === t.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />} Xóa
                         </button>
                       )}
                       <button

@@ -136,6 +136,88 @@ export function fmtDateVn(d) {
   return isNaN(dt) ? '—' : dt.toLocaleDateString('vi-VN');
 }
 
+/**
+ * Chuẩn hóa Tên nhiệm vụ, Nội dung yêu cầu và Sản phẩm đầu ra khi liên kết sang "Nhiệm vụ của tôi" (public.tasks).
+ * Đảm bảo người thực hiện chính thấy rõ, cụ thể:
+ * - Tên nhiệm vụ ngắn gọn, không bị lặp từ ("Theo dõi, đôn đốc ...: Theo dõi, đôn đốc ...")
+ * - Nội dung chỉ đạo đầy đủ + Trích dẫn nguyên văn từ văn bản nguồn + Sản phẩm & Chỉ tiêu yêu cầu.
+ */
+export function buildLinkedInternalTaskDefaults(directiveTask = {}) {
+  const agency = String(directiveTask.lead_agency_name || '').trim();
+  const rawTitle = String(directiveTask.title || '').trim();
+  const isOfficeLead = /văn phòng đảng ủy|vpđu|vp đảng ủy/i.test(agency);
+  const alreadyHasFollowPrefix = /^(theo dõi|đôn đốc)/i.test(rawTitle);
+
+  let title;
+  if (isOfficeLead || alreadyHasFollowPrefix || !agency) {
+    title = directiveTask.task_code ? `[${directiveTask.task_code}] ${rawTitle}` : rawTitle;
+  } else {
+    title = `Theo dõi, đôn đốc ${agency}: ${rawTitle}`;
+  }
+
+  const docNumber = directiveTask.source_doc_number || directiveTask.source_document?.doc_code || '';
+  const docDate = directiveTask.source_doc_date || directiveTask.source_document?.issued_date || '';
+  const docLocation = directiveTask.source_page_section || '';
+  const docInfoLine = [
+    docNumber || 'Theo sổ theo dõi chỉ đạo',
+    docDate ? `ngày ${fmtDateVn(docDate)}` : null,
+    docLocation ? `(${docLocation})` : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const coordText =
+    Array.isArray(directiveTask.coordinating_agency_names) && directiveTask.coordinating_agency_names.length > 0
+      ? directiveTask.coordinating_agency_names.join(', ')
+      : 'Không có';
+
+  const indicators =
+    Array.isArray(directiveTask.required_indicators) && directiveTask.required_indicators.length > 0
+      ? directiveTask.required_indicators.map((ind) => `  + ${ind}`).join('\n')
+      : '';
+
+  const sections = [];
+  sections.push(
+    `1. NỘI DUNG CHỈ ĐẠO CỤ THỂ (${directiveTask.task_code || 'NV chỉ đạo'}):\n${directiveTask.content || rawTitle}`
+  );
+
+  if (directiveTask.source_citation) {
+    sections.push(
+      `2. TRÍCH DẪN NGUYÊN VĂN TỪ VĂN BẢN NGUỒN (${docInfoLine}):\n“${directiveTask.source_citation}”`
+    );
+  }
+
+  sections.push(
+    `${directiveTask.source_citation ? '3' : '2'}. THÔNG TIN GIAO NHIỆM VỤ:\n` +
+      `- Chủ thể giao: ${directiveTask.issuing_body || 'Đảng ủy'}\n` +
+      `- Văn bản chỉ đạo: ${docInfoLine}\n` +
+      `- Cơ quan chủ trì thực hiện: ${agency || 'Chưa xác định'}\n` +
+      `- Cơ quan phối hợp: ${coordText}\n` +
+      `- Thời hạn hoàn thành: ${fmtDateVn(directiveTask.due_date)}\n` +
+      `- Sản phẩm yêu cầu: ${directiveTask.required_product || 'Theo nội dung chỉ đạo'}` +
+      (indicators ? `\n- Chỉ tiêu cụ thể:\n${indicators}` : '')
+  );
+
+  const actionStepNo = directiveTask.source_citation ? '4' : '3';
+  const actionText = isOfficeLead
+    ? `Trực tiếp triển khai, tham mưu thực hiện đầy đủ nội dung chỉ đạo nêu trên; hoàn thiện sản phẩm và báo cáo trình Lãnh đạo Văn phòng đúng thời hạn.`
+    : `Theo dõi, đôn đốc ${agency} triển khai thực hiện, gửi báo cáo kết quả và tài liệu minh chứng đúng hạn; kiểm tra, đối chiếu nội dung và tham mưu tổng hợp trình Lãnh đạo Văn phòng.\n(Lưu ý: Hoàn thành nhiệm vụ theo dõi nội bộ không đồng nghĩa cơ quan thực hiện đã hoàn thành nhiệm vụ chỉ đạo gốc).`;
+
+  sections.push(`${actionStepNo}. YÊU CẦU THỰC HIỆN CỦA CHUYÊN VIÊN:\n${actionText}`);
+
+  const expectedOutput = directiveTask.required_product
+    ? isOfficeLead
+      ? directiveTask.required_product
+      : `Báo cáo theo dõi, kiểm tra kết quả & tổng hợp sản phẩm: ${directiveTask.required_product}`
+    : `Báo cáo kiểm tra, tổng hợp kết quả thực hiện nhiệm vụ [${directiveTask.task_code || ''}]`;
+
+  return {
+    title,
+    description: sections.join('\n\n'),
+    expectedOutput,
+  };
+}
+
 const CLIENT_SECRET_REGEX = [
   /\bTUY[EỆ]T\s+M[AẬ]T\b/i,
   /\bT[OỐ]I\s+M[AẬ]T\b/i,

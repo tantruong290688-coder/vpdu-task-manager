@@ -3,20 +3,19 @@ import { X, UserCheck, Link2, Loader2, Info } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
 import { assignSpecialistWithInternalTask } from '../../services/directiveService';
+import { buildLinkedInternalTaskDefaults } from '../../lib/directiveConstants';
 
 function AssignSpecialistForm({ onClose, directiveTask, profiles, onAssigned }) {
   const { profile } = useAuth();
+  const defaults = buildLinkedInternalTaskDefaults(directiveTask);
   const [specialistId, setSpecialistId] = useState(directiveTask.monitor_specialist_id || '');
   const [officeLeaderId, setOfficeLeaderId] = useState(
     directiveTask.office_leader_id || (profile?.role === 'manager' ? profile.id : '')
   );
   const [createInternalTask, setCreateInternalTask] = useState(true);
-  const [internalTitle, setInternalTitle] = useState(
-    `Theo dõi, đôn đốc ${directiveTask.lead_agency_name} thực hiện: ${directiveTask.title}`
-  );
-  const [internalDesc, setInternalDesc] = useState(
-    `Theo dõi, đôn đốc ${directiveTask.lead_agency_name} gửi báo cáo và minh chứng thực hiện nhiệm vụ chỉ đạo [${directiveTask.task_code}]; kiểm tra nội dung và tham mưu tổng hợp trình Lãnh đạo Văn phòng.`
-  );
+  const [internalTitle, setInternalTitle] = useState(defaults.title);
+  const [internalDesc, setInternalDesc] = useState(defaults.description);
+  const [internalExpectedOutput, setInternalExpectedOutput] = useState(defaults.expectedOutput);
   const [internalDueDate, setInternalDueDate] = useState(directiveTask.due_date || '');
   const [internalPriority, setInternalPriority] = useState('normal');
   const [saving, setSaving] = useState(false);
@@ -38,6 +37,7 @@ function AssignSpecialistForm({ onClose, directiveTask, profiles, onAssigned }) 
         createInternalTask,
         internalTaskTitle: internalTitle.trim(),
         internalTaskDescription: internalDesc.trim(),
+        internalTaskExpectedOutput: internalExpectedOutput.trim(),
         internalTaskDueDate: internalDueDate || null,
         internalTaskPriority: internalPriority,
         profile,
@@ -145,9 +145,15 @@ function AssignSpecialistForm({ onClose, directiveTask, profiles, onAssigned }) 
               </div>
               <div>
                 <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
-                  Yêu cầu công việc của chuyên viên
+                  Nội dung yêu cầu chi tiết (đã kèm nội dung chỉ đạo &amp; trích dẫn nguyên văn)
                 </label>
-                <textarea rows={3} className={inputCls} value={internalDesc} onChange={(e) => setInternalDesc(e.target.value)} />
+                <textarea rows={7} className={inputCls} value={internalDesc} onChange={(e) => setInternalDesc(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+                  Sản phẩm đầu ra yêu cầu
+                </label>
+                <input className={inputCls} value={internalExpectedOutput} onChange={(e) => setInternalExpectedOutput(e.target.value)} />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

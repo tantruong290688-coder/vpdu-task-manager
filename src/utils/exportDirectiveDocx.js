@@ -233,45 +233,187 @@ export function exportDirectiveReportDocx({ reportType = 'weekly', data }) {
 }
 
 /**
- * Xuất Dự thảo Công văn đôn đốc ra file Word (.docx) chuẩn thể thức văn bản Đảng
+ * Xây dựng nội dung văn bản đôn đốc theo ĐÚNG MẪU CHÍNH THỨC của Văn phòng Đảng ủy xã Trà Bồng
  */
-export function exportUrgeDraftDocx({ task, draftMarkdown }) {
-  const blocks = [];
-  blocks.push(headerBlock({ orgTop: 'ĐẢNG ỦY XÃ TRÀ BỒNG', orgSub: 'VĂN PHÒNG', place: 'Trà Bồng' }));
-  blocks.push(para('Số: ……-CV/VPĐU', { size: 24, spacingBefore: 40, spacingAfter: 20 }));
-  blocks.push(
-    para(`V/v đôn đốc thực hiện nhiệm vụ chỉ đạo [${task?.task_code || '…'}]`, {
-      italic: true,
-      size: 24,
-      spacingAfter: 100,
-    })
-  );
-  blocks.push(
-    para('[DỰ THẢO — TRÌNH LÃNH ĐẠO XEM XÉT, KÝ PHÁT HÀNH]', {
-      align: 'center',
-      bold: true,
-      size: 22,
-      color: 'B91C1C',
-      spacingAfter: 100,
-    })
-  );
-  if (task?.lead_agency_name) {
-    blocks.push(para(`Kính gửi: ${task.lead_agency_name}.`, { align: 'center', bold: true, size: 26, spacingAfter: 120 }));
+export function buildOfficialUrgeFields(task = {}) {
+  const recipient = task.lead_agency_name || '[Cơ quan, đơn vị, cá nhân được giao nhiệm vụ]';
+  const shortSubject = task.title || task.source_doc_number || '[nội dung nhiệm vụ hoặc văn bản giao nhiệm vụ]';
+
+  const docNum = task.source_doc_number || task.source_document?.doc_code || '';
+  const docDate = task.source_doc_date || task.source_document?.issued_date || '';
+  const issuer = task.issuing_body || task.source_document?.issuing_authority || 'Đảng ủy xã Trà Bồng';
+  const docRefParts = [
+    docNum ? `văn bản số ${docNum}` : null,
+    docDate ? `ngày ${fmtDateVn(docDate)}` : null,
+    issuer ? `của ${issuer}` : null,
+  ].filter(Boolean);
+  const docRef = docRefParts.length > 0 ? docRefParts.join(', ') : '[tên loại, số, ký hiệu, ngày ban hành, cơ quan ban hành văn bản]';
+
+  let progressText = 'nhiệm vụ chưa hoàn thành theo tiến độ đề ra';
+  if (task.business_status === 'needs_supplement') {
+    progressText = 'đơn vị đã gửi báo cáo nhưng còn thiếu nội dung/minh chứng theo yêu cầu và chưa hoàn tất việc bổ sung';
+  } else if (task.business_status === 'reported_pending_review') {
+    progressText = `đơn vị đã có báo cáo (tiến độ ${task.progress ?? 0}%) và đang trong quá trình rà soát, hoàn thiện hồ sơ`;
+  } else if (Number(task.progress) > 0) {
+    progressText = `tiến độ thực hiện mới đạt khoảng ${task.progress}%, chưa gửi báo cáo kết quả hoàn thành về Văn phòng Đảng ủy`;
+  } else {
+    progressText = 'chưa ghi nhận báo cáo kết quả thực hiện gửi về Văn phòng Đảng ủy';
   }
 
-  blocks.push(markdownToDocxParagraphs(draftMarkdown || ''));
+  const contentDetail = task.content || task.title || '[Nội dung nhiệm vụ được giao]';
+  const coordNote =
+    Array.isArray(task.coordinating_agency_names) && task.coordinating_agency_names.length > 0
+      ? ` (phối hợp với ${task.coordinating_agency_names.join(', ')})`
+      : '';
+  const dueText = task.due_date ? fmtDateVn(task.due_date) : '[thời hạn hoàn thành]';
+  const productText = task.required_product || 'báo cáo kết quả thực hiện nhiệm vụ';
+
+  return { recipient, shortSubject, docRef, progressText, contentDetail, coordNote, dueText, productText };
+}
+
+/**
+ * Header chuẩn mẫu Công văn Văn phòng Đảng ủy xã Trà Bồng (Hướng dẫn 36-HD/VPTW)
+ */
+function officialUrgeHeaderBlock({ shortSubject }) {
+  const left = [
+    para('ĐẢNG ỦY XÃ TRÀ BỒNG', { align: 'center', bold: false, size: 24, spacingAfter: 0 }),
+    para('VĂN PHÒNG', { align: 'center', bold: true, size: 24, spacingAfter: 0 }),
+    para('*', { align: 'center', size: 22, spacingAfter: 20 }),
+    para('Số …-CV/VPĐU', { align: 'center', size: 24, spacingAfter: 20 }),
+    para(`về việc đôn đốc thực hiện ${shortSubject}`, { align: 'center', italic: true, size: 24, spacingAfter: 0 }),
+  ].join('');
+  const right = [
+    para('ĐẢNG CỘNG SẢN VIỆT NAM', { align: 'center', bold: true, size: 26, spacingAfter: 40 }),
+    para('Trà Bồng, ngày … tháng … năm …', { align: 'center', italic: true, size: 24, spacingAfter: 0 }),
+  ].join('');
+  const noBorder = `<w:tblPr><w:tblW w:w="${USABLE_WIDTH}" w:type="dxa"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<w:${b} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`).join('')}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>`;
+  const grid = `<w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4855"/></w:tblGrid>`;
+  return `<w:tbl>${noBorder}${grid}<w:tr><w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${left}</w:tc><w:tc><w:tcPr><w:tcW w:w="4855" w:type="dxa"/></w:tcPr>${right}</w:tc></w:tr></w:tbl>`;
+}
+
+/**
+ * Khối ký & Nơi nhận đúng mẫu VPĐU xã Trà Bồng
+ */
+function officialUrgeFooterBlock() {
+  const left = [
+    `<w:p><w:pPr><w:spacing w:after="20" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:i/><w:u w:val="single"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>Nơi nhận:</w:t></w:r></w:p>`,
+    para('- Như trên;', { size: 22, spacingAfter: 10 }),
+    para('- Thường trực Đảng ủy (để b/c);', { size: 22, spacingAfter: 10 }),
+    para('- VPĐU: CVP, PCVP, CV;', { size: 22, spacingAfter: 10 }),
+    para('- Lưu VPĐU.', { size: 22, spacingAfter: 0 }),
+  ].join('');
+  const right = [
+    para('CHÁNH VĂN PHÒNG', { align: 'center', bold: true, size: 26, spacingAfter: 0 }),
+  ].join('');
+  const noBorder = `<w:tblPr><w:tblW w:w="${USABLE_WIDTH}" w:type="dxa"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<w:${b} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`).join('')}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>`;
+  const grid = `<w:tblGrid><w:gridCol w:w="4800"/><w:gridCol w:w="4555"/></w:tblGrid>`;
+  return `<w:tbl>${noBorder}${grid}<w:tr><w:tc><w:tcPr><w:tcW w:w="4800" w:type="dxa"/></w:tcPr>${left}</w:tc><w:tc><w:tcPr><w:tcW w:w="4555" w:type="dxa"/></w:tcPr>${right}</w:tc></w:tr></w:tbl>`;
+}
+
+/**
+ * Lọc bỏ phần tiêu đề/chữ ký trùng nếu nội dung AI sinh đã bao gồm tiêu ngữ & Nơi nhận
+ */
+function extractUrgeBodyFromAiDraft(draftMarkdown = '') {
+  const lines = String(draftMarkdown || '').split(/\r?\n/);
+  const bodyLines = [];
+  let started = false;
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!started) {
+      if (/^thực hiện ý kiến chỉ đạo/i.test(t) || /^qua theo dõi/i.test(t) || /^để bảo đảm/i.test(t)) {
+        started = true;
+      } else {
+        continue;
+      }
+    }
+    if (/^nơi nhận\s*:/i.test(t) || /^chánh văn phòng$/i.test(t)) {
+      break;
+    }
+    bodyLines.push(raw);
+  }
+  return bodyLines.join('\n').trim();
+}
+
+/**
+ * Xuất Dự thảo Công văn đôn đốc ra file Word (.docx) ĐÚNG MẪU CHÍNH THỨC VPĐU xã Trà Bồng
+ * - Nếu không truyền draftMarkdown -> điền trực tiếp 100% theo mẫu chuẩn từ dữ liệu CSDL (tức thì, không cần AI).
+ * - Nếu có draftMarkdown (từ AI) -> gắn phần thân vào đúng khung mẫu chuẩn.
+ */
+export function exportUrgeDraftDocx({ task = {}, draftMarkdown = '' } = {}) {
+  const f = buildOfficialUrgeFields(task);
+  const blocks = [];
+
+  blocks.push(officialUrgeHeaderBlock({ shortSubject: f.shortSubject }));
   blocks.push(emptyPara(16));
   blocks.push(
-    signatureBlock({
-      leftRecipients: [
-        'Như trên,',
-        'Thường trực Đảng ủy (b/c),',
-        'Lưu Văn phòng Đảng ủy.',
-      ],
+    para([{ text: 'Kính gửi: ', italic: true }, { text: `${f.recipient}.` }], {
+      align: 'center',
+      size: 28,
+      spacingAfter: 160,
     })
   );
 
-  saveDocx(blocks.join(''), `Du_Thao_Don_Doc_${task?.task_code || getTodayVnStr()}.docx`);
+  const aiBody = draftMarkdown ? extractUrgeBodyFromAiDraft(draftMarkdown) : '';
+  if (aiBody) {
+    blocks.push(markdownToDocxParagraphs(aiBody));
+  } else {
+    blocks.push(
+      para(
+        `Thực hiện ý kiến chỉ đạo của Thường trực Đảng ủy về việc theo dõi, đôn đốc thực hiện các nhiệm vụ được Đảng ủy, Ban Thường vụ Đảng ủy, Thường trực Đảng ủy giao; qua theo dõi, rà soát tiến độ thực hiện nhiệm vụ tại ${f.docRef}, đến nay, ${f.progressText}.`,
+        { align: 'both', size: 28, indent: 567, spacingAfter: 100 }
+      )
+    );
+    blocks.push(
+      para(
+        `Để bảo đảm tiến độ, chất lượng và thời hạn hoàn thành nhiệm vụ theo chỉ đạo của cấp có thẩm quyền, Văn phòng Đảng ủy đề nghị ${f.recipient} quan tâm, tập trung triển khai thực hiện tốt các nội dung sau:`,
+        { align: 'both', size: 28, indent: 567, spacingAfter: 100 }
+      )
+    );
+    blocks.push(
+      para(
+        [
+          { text: '1. ', bold: true },
+          {
+            text: `Khẩn trương triển khai thực hiện nhiệm vụ: ${f.contentDetail}${f.coordNote}; chủ động phối hợp với các cơ quan, đơn vị có liên quan trong quá trình thực hiện, bảo đảm chất lượng, tiến độ theo yêu cầu.`,
+          },
+        ],
+        { align: 'both', size: 28, indent: 567, spacingAfter: 100 }
+      )
+    );
+    blocks.push(
+      para(
+        [
+          { text: '2. ', bold: true },
+          {
+            text: `Hoàn thành nhiệm vụ chậm nhất ngày ${f.dueText}; gửi ${f.productText} và các hồ sơ, tài liệu có liên quan về Văn phòng Đảng ủy để tổng hợp, báo cáo Thường trực Đảng ủy.`,
+          },
+        ],
+        { align: 'both', size: 28, indent: 567, spacingAfter: 100 }
+      )
+    );
+    blocks.push(
+      para(
+        [
+          { text: '3. ', bold: true },
+          {
+            text: 'Kịp thời cập nhật tiến độ, kết quả thực hiện nhiệm vụ trên hệ thống cơ sở dữ liệu theo dõi nhiệm vụ. Trường hợp có khó khăn, vướng mắc hoặc dự kiến không bảo đảm thời hạn hoàn thành, đề nghị chủ động báo cáo Thường trực Đảng ủy (qua Văn phòng Đảng ủy), nêu rõ nguyên nhân và đề xuất hướng giải quyết để xem xét, chỉ đạo.',
+          },
+        ],
+        { align: 'both', size: 28, indent: 567, spacingAfter: 100 }
+      )
+    );
+    blocks.push(
+      para(
+        `Văn phòng Đảng ủy trân trọng đề nghị ${f.recipient} quan tâm phối hợp, triển khai thực hiện./.`,
+        { align: 'both', size: 28, indent: 567, spacingAfter: 140 }
+      )
+    );
+  }
+
+  blocks.push(emptyPara(10));
+  blocks.push(officialUrgeFooterBlock());
+
+  saveDocx(blocks.join(''), `Cong_Van_Don_Doc_${task?.task_code || getTodayVnStr()}.docx`);
 }
 
 /**

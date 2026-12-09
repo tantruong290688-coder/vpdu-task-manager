@@ -244,9 +244,12 @@ export async function draftUrgeDocument({ auth, payload }) {
 
   const { data: tasks, error } = await db
     .from('directive_tasks')
-    .select(
-      'id, task_code, title, content, issuing_body, source_doc_number, source_doc_date, lead_agency_name, coordinating_agency_names, assigned_date, due_date, required_product, business_status, progress, followup_notes, difficulties'
-    )
+    .select(`
+      id, task_code, title, content, issuing_body, source_doc_number, source_doc_date,
+      source_citation, source_page_section, lead_agency_name, coordinating_agency_names,
+      assigned_date, due_date, required_product, business_status, progress, followup_notes, difficulties,
+      source_document:directive_documents!directive_tasks_source_document_id_fkey(doc_code, title, issued_date, issuing_authority)
+    `)
     .in('id', ids);
 
   if (error || !tasks?.length) {
@@ -255,19 +258,45 @@ export async function draftUrgeDocument({ auth, payload }) {
 
   const prompt = `
 Bạn là chuyên viên tổng hợp Văn phòng Đảng ủy xã Trà Bồng.
-Hãy soạn DỰ THẢO văn bản / công văn đôn đốc thực hiện nhiệm vụ chỉ đạo theo đúng thể thức và văn phong hành chính Đảng.
+Hãy soạn DỰ THẢO Công văn đôn đốc thực hiện nhiệm vụ chỉ đạo THEO ĐÚNG MẪU CHÍNH THỨC CỦA VĂN PHÒNG ĐẢNG ỦY XÃ TRÀ BỒNG DƯỚI ĐÂY.
 
-=== DANH SÁCH NHIỆM VỤ CẦN ĐÔN ĐỐC (DỮ LIỆU THỰC TẾ TỪ CSDL) ===
+=== MẪU CÔNG VĂN ĐÔN ĐỐC CHUẨN (PHẢI GIỮ NGUYÊN CẤU TRÚC & VĂN PHONG) ===
+ĐẢNG ỦY XÃ TRÀ BỒNG                         ĐẢNG CỘNG SẢN VIỆT NAM
+VĂN PHÒNG                                    Trà Bồng, ngày ... tháng ... năm ...
+*
+Số ...-CV/VPĐU
+về việc đôn đốc thực hiện [nội dung nhiệm vụ hoặc văn bản giao nhiệm vụ]
+
+Kính gửi: [Cơ quan, đơn vị, cá nhân được giao nhiệm vụ].
+
+Thực hiện ý kiến chỉ đạo của Thường trực Đảng ủy về việc theo dõi, đôn đốc thực hiện các nhiệm vụ được Đảng ủy, Ban Thường vụ Đảng ủy, Thường trực Đảng ủy giao; qua theo dõi, rà soát tiến độ thực hiện nhiệm vụ tại [tên loại, số, ký hiệu, ngày ban hành, cơ quan ban hành văn bản], đến nay, [tình hình, tiến độ thực hiện nhiệm vụ].
+
+Để bảo đảm tiến độ, chất lượng và thời hạn hoàn thành nhiệm vụ theo chỉ đạo của cấp có thẩm quyền, Văn phòng Đảng ủy đề nghị [tên cơ quan, đơn vị, cá nhân được giao nhiệm vụ] quan tâm, tập trung triển khai thực hiện tốt các nội dung sau:
+
+1. Khẩn trương triển khai thực hiện nhiệm vụ: [Nội dung nhiệm vụ được giao]; chủ động phối hợp với các cơ quan, đơn vị có liên quan trong quá trình thực hiện, bảo đảm chất lượng, tiến độ theo yêu cầu.
+
+2. Hoàn thành nhiệm vụ chậm nhất ngày [thời hạn hoàn thành]; gửi [sản phẩm, kết quả thực hiện nhiệm vụ] và các hồ sơ, tài liệu có liên quan về Văn phòng Đảng ủy để tổng hợp, báo cáo Thường trực Đảng ủy.
+
+3. Kịp thời cập nhật tiến độ, kết quả thực hiện nhiệm vụ trên hệ thống cơ sở dữ liệu theo dõi nhiệm vụ. Trường hợp có khó khăn, vướng mắc hoặc dự kiến không bảo đảm thời hạn hoàn thành, đề nghị chủ động báo cáo Thường trực Đảng ủy (qua Văn phòng Đảng ủy), nêu rõ nguyên nhân và đề xuất hướng giải quyết để xem xét, chỉ đạo.
+
+Văn phòng Đảng ủy trân trọng đề nghị [tên cơ quan, đơn vị, cá nhân được giao nhiệm vụ] quan tâm phối hợp, triển khai thực hiện./.
+
+Nơi nhận:                                            CHÁNH VĂN PHÒNG
+- Như trên;
+- Thường trực Đảng ủy (để b/c);
+- VPĐU: CVP, PCVP, CV;
+- Lưu VPĐU.
+
+=== DỮ LIỆU NHIỆM VỤ CẦN ĐÔN ĐỐC (DỮ LIỆU THỰC TẾ TỪ CSDL) ===
 ${JSON.stringify(tasks, null, 2)}
 
 === GHI CHÚ BỔ SUNG CỦA VĂN PHÒNG ===
 ${extraNote || 'Không có'}
 
-=== NGUYÊN TẮC ===
-1. Mở đầu PHẢI ghi rõ nhãn "[DỰ THẢO - CHƯA PHÁT HÀNH CHÍNH THỨC]".
-2. Chỉ sử dụng số liệu, tên cơ quan, số văn bản, thời hạn có trong dữ liệu cung cấp; phần nào chưa có ghi "[bổ sung]".
-3. Nêu rõ yêu cầu báo cáo kết quả, sản phẩm, minh chứng và đề nghị gửi về Văn phòng Đảng ủy xã Trà Bồng để tổng hợp báo cáo Thường trực / Ban Thường vụ Đảng ủy.
-4. Trình bày gọn gàng bằng Markdown rõ ràng, có thể sao chép ngay để Lãnh đạo Văn phòng xem xét, ký duyệt.
+=== NGUYÊN TẮC BẮT BUỘC ===
+1. Bám sát 100% bố cục và câu chữ của Mẫu chuẩn ở trên, chỉ thay các phần trong ngoặc vuông [...] bằng dữ liệu thực tế từ CSDL (định dạng ngày DD/MM/YYYY). Nếu trường nào chưa có trong CSDL thì giữ nguyên dấu "[...]" để Văn phòng tự điền, TUYỆT ĐỐI KHÔNG tự bịa số liệu hay ngày tháng.
+2. Không thêm mở đầu dư thừa ngoài nội dung công văn mẫu.
+3. Nếu đôn đốc nhiều nhiệm vụ cùng lúc, liệt kê rõ từng nhiệm vụ tại mục 1 và mục 2.
 `.trim();
 
   const { text, model } = await callGemini({

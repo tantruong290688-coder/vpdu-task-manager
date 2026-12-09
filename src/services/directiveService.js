@@ -3,6 +3,7 @@ import { uploadFileToExternalStorage, deleteFileFromExternalStorage } from '../l
 import { createNotification } from '../hooks/useNotifications';
 import { writeLog } from '../lib/logger';
 import {
+  buildLinkedInternalTaskDefaults,
   checkClientDocumentSecurity,
   computeClientSha256,
   extractTextFromFile,
@@ -413,6 +414,7 @@ export async function assignSpecialistWithInternalTask({
   createInternalTask = true,
   internalTaskTitle,
   internalTaskDescription,
+  internalTaskExpectedOutput,
   internalTaskDueDate,
   internalTaskPriority = 'normal',
   profile,
@@ -433,28 +435,21 @@ export async function assignSpecialistWithInternalTask({
   let createdInternalTask = null;
 
   if (createInternalTask) {
-    // 2. Tạo nhiệm vụ nội bộ trong bảng public.tasks hiện có (KHÔNG ảnh hưởng luồng nội bộ)
+    // 2. Tạo nhiệm vụ nội bộ trong bảng public.tasks hiện có (đầy đủ nội dung chỉ đạo + trích dẫn nguyên văn)
     const todayStr = new Date().toISOString().slice(0, 10);
     const autoCode = `TD-${directiveTask.task_code || Date.now().toString().slice(-5)}`;
-    const defaultTitle =
-      internalTaskTitle ||
-      `Theo dõi, đôn đốc ${directiveTask.lead_agency_name} thực hiện: ${directiveTask.title}`;
-    const defaultDesc =
-      internalTaskDescription ||
-      `Nhiệm vụ nội bộ liên kết theo dõi nhiệm vụ chỉ đạo [${directiveTask.task_code}].\n` +
-        `- Cơ quan chủ trì: ${directiveTask.lead_agency_name}\n` +
-        `- Văn bản chỉ đạo: ${directiveTask.source_doc_number || 'Theo sổ theo dõi'}\n` +
-        `- Sản phẩm yêu cầu: ${directiveTask.required_product || 'Theo chỉ đạo'}\n` +
-        `- Công việc của chuyên viên: Theo dõi, đôn đốc cơ quan gửi báo cáo/minh chứng, kiểm tra nội dung và tham mưu tổng hợp trình Lãnh đạo Văn phòng.\n` +
-        `(Lưu ý: Hoàn thành nhiệm vụ theo dõi nội bộ KHÔNG đồng nghĩa cơ quan thực hiện đã hoàn thành nhiệm vụ chỉ đạo).`;
+    const defaults = buildLinkedInternalTaskDefaults(directiveTask);
+    const finalTitle = internalTaskTitle || defaults.title;
+    const finalDesc = internalTaskDescription || defaults.description;
+    const finalExpectedOutput = internalTaskExpectedOutput || defaults.expectedOutput;
 
     const { data: intTask, error: intErr } = await supabase
       .from('tasks')
       .insert({
         code: autoCode,
-        title: defaultTitle,
-        description: defaultDesc,
-        expected_output: `Báo cáo kiểm tra, tổng hợp kết quả thực hiện nhiệm vụ [${directiveTask.task_code}]`,
+        title: finalTitle,
+        description: finalDesc,
+        expected_output: finalExpectedOutput,
         task_group: 'Theo dõi, đôn đốc',
         work_area: 'Tổng hợp chung',
         task_type: 'Đột xuất',
@@ -510,6 +505,27 @@ export async function assignSpecialistWithInternalTask({
   });
 
   return { directiveTask: updatedDirective, internalTask: createdInternalTask };
+}
+
+/**
+ * Đồng bộ lại Tên nhiệm vụ, Nội dung chỉ đạo & Trích dẫn nguyên văn từ nhiệm vụ chỉ đạo gốc
+ * sang nhiệm vụ nội bộ đã liên kết (giúp cập nhật cả những nhiệm vụ đã giao trước đó).
+ */
+export async function syncLinkedInternalTaskContent({ directiveTask, internalTaskId }) {
+  if (!directiveTask || !internalTaskId) throw new Error('Thiếu thông tin nhiệm vụ liên kết.');
+  const defaults = buildLinkedInternalTaskDefaults(directiveTask);
+  const { data, error } = await supabase
+    .from('tasks')
+    .update({
+      title: defaults.title,
+      description: defaults.description,
+      expected_output: defaults.expectedOutput,
+    })
+    .eq('id', internalTaskId)
+    .select('id, code, title')
+    .single();
+  if (error) throw error;
+  return data;
 }
 
 // ── 4. XÁC NHẬN ĐỀ XUẤT AI (MỤC 5 & 6) ───────────────────────────

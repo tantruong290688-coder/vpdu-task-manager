@@ -35,6 +35,7 @@ import {
   reopenDirectiveTask,
   reviewDirectiveReport,
   submitDirectiveReport,
+  syncLinkedInternalTaskContent,
   updateDirectiveTask,
 } from '../../services/directiveService';
 import { exportUrgeDraftDocx } from '../../utils/exportDirectiveDocx';
@@ -98,6 +99,7 @@ export default function DirectiveDetailDrawer({
   // AI Draft Urge
   const [urgeDraft, setUrgeDraft] = useState('');
   const [draftingUrge, setDraftingUrge] = useState(false);
+  const [syncingLinkId, setSyncingLinkId] = useState(null);
 
   // Formal Deadline Extension
   const [extNewDueDate, setExtNewDueDate] = useState('');
@@ -460,11 +462,24 @@ export default function DirectiveDetailDrawer({
     try {
       const res = await draftUrgeWithAi({ directiveTaskId: task.id });
       setUrgeDraft(res.draft || '');
-      toast.success('Đã sinh dự thảo đôn đốc (chưa phát hành chính thức)');
+      toast.success('Đã sinh dự thảo Công văn đôn đốc đúng mẫu VPĐU (chưa phát hành chính thức)');
     } catch (err) {
       toast.error(err.message);
     } finally {
       setDraftingUrge(false);
+    }
+  };
+
+  const handleSyncInternalContent = async (internalTaskId) => {
+    setSyncingLinkId(internalTaskId);
+    try {
+      await syncLinkedInternalTaskContent({ directiveTask: task, internalTaskId });
+      toast.success('Đã cập nhật đầy đủ nội dung chỉ đạo & trích dẫn nguyên văn sang Nhiệm vụ của chuyên viên!');
+      loadDossier();
+    } catch (err) {
+      toast.error(err.message || 'Không thể đồng bộ nội dung (chỉ người giao việc hoặc Admin được cập nhật nội dung NV nội bộ)');
+    } finally {
+      setSyncingLinkId(null);
     }
   };
 
@@ -717,12 +732,25 @@ export default function DirectiveDetailDrawer({
                                 </p>
                               </div>
                               {lnk.internal_task?.id && (
-                                <button
-                                  onClick={() => navigate(`/all-tasks?open=${lnk.internal_task.id}`)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 text-[11px] font-bold text-blue-600 flex items-center gap-1 shrink-0"
-                                >
-                                  Mở NV nội bộ <ExternalLink size={12} />
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {canAssign && (
+                                    <button
+                                      disabled={syncingLinkId === lnk.internal_task.id}
+                                      onClick={() => handleSyncInternalContent(lnk.internal_task.id)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1"
+                                      title="Cập nhật tên, nội dung chỉ đạo & trích dẫn nguyên văn vào nhiệm vụ nội bộ này"
+                                    >
+                                      {syncingLinkId === lnk.internal_task.id ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+                                      Đồng bộ nội dung
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => navigate(`/all-tasks?open=${lnk.internal_task.id}`)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 text-[11px] font-bold text-blue-600 flex items-center gap-1"
+                                  >
+                                    Mở NV nội bộ <ExternalLink size={12} />
+                                  </button>
+                                </div>
                               )}
                             </div>
                           ))}
@@ -1136,23 +1164,35 @@ export default function DirectiveDetailDrawer({
                     {/* Dự thảo văn bản đôn đốc AI */}
                     {profile?.role !== 'viewer' && profile?.role !== 'agency' && (
                       <div className="p-4 rounded-2xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/40 dark:bg-amber-900/10 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h4 className="text-[13px] font-black text-slate-800 dark:text-white">
-                              AI soạn dự thảo văn bản đôn đốc
+                              Công văn đôn đốc theo mẫu chuẩn VPĐU xã Trà Bồng
                             </h4>
                             <p className="text-[11px] text-slate-500">
-                              Chỉ tạo bản dự thảo để Văn phòng rà soát — KHÔNG tự động gửi hoặc phát hành văn bản chính thức.
+                              Tải ngay file Word (.docx) đúng mẫu công văn đôn đốc hoặc để AI hoàn thiện thêm — KHÔNG tự động phát hành chính thức.
                             </p>
                           </div>
-                          <button
-                            onClick={handleDraftUrge}
-                            disabled={draftingUrge}
-                            className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-bold flex items-center gap-1.5 shrink-0"
-                          >
-                            {draftingUrge ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-                            Soạn dự thảo đôn đốc
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                exportUrgeDraftDocx({ task, draftMarkdown: '' });
+                                toast.success('Đã tải file Word (.docx) đúng mẫu Công văn đôn đốc VPĐU xã Trà Bồng');
+                              }}
+                              className="px-3 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-[12px] font-bold flex items-center gap-1.5"
+                            >
+                              <Download size={13} /> Tải ngay mẫu đôn đốc (.docx)
+                            </button>
+                            <button
+                              onClick={handleDraftUrge}
+                              disabled={draftingUrge}
+                              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-bold flex items-center gap-1.5"
+                            >
+                              {draftingUrge ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                              AI soạn dự thảo theo mẫu
+                            </button>
+                          </div>
                         </div>
 
                         {urgeDraft && (

@@ -217,14 +217,23 @@ export default function DirectiveRemindersTab({ reminders = [], onOpenTask, onCh
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">{rem.message}</p>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <button
+                    onClick={() => {
+                      exportUrgeDraftDocx({ task: rem.task || {}, draftMarkdown: '' });
+                      toast.success('Đã tải file Word (.docx) đúng mẫu Công văn đôn đốc VPĐU');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Download size={12} /> Tải mẫu (.docx)
+                  </button>
                   <button
                     disabled={draftingForId === rem.directive_task_id}
                     onClick={() => handleDraftUrge(rem.directive_task_id, rem.task)}
                     className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1"
                   >
                     {draftingForId === rem.directive_task_id ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                    Soạn dự thảo
+                    AI soạn mẫu
                   </button>
                   <button
                     onClick={() => handleMarkProcessed(rem.id)}

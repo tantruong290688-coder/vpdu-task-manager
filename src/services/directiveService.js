@@ -1,5 +1,5 @@
 import { supabase } from '../lib/supabase';
-import { uploadFileToExternalStorage } from '../lib/externalStorage';
+import { uploadFileToExternalStorage, deleteFileFromExternalStorage } from '../lib/externalStorage';
 import { createNotification } from '../hooks/useNotifications';
 import { writeLog } from '../lib/logger';
 import {
@@ -225,6 +225,56 @@ export async function analyzeDocumentWithAi({
 
 export async function syncGdriveDocuments(folderId = '', defaultCategory = 'chi_dao_dang_uy') {
   return callDirectiveAiApi('directive_gdrive_sync', { folderId, defaultCategory });
+}
+
+/**
+ * Xóa văn bản khỏi Kho văn bản nguồn:
+ * - Xóa tệp vật lý trên R2/MinIO nếu là tệp tải lên trực tiếp (KHÔNG xóa tệp gốc trên Google Drive).
+ * - Các đề xuất AI đi kèm tự động xóa theo ON DELETE CASCADE.
+ * - Các nhiệm vụ chỉ đạo đã xác nhận vẫn giữ nguyên trong sổ theo dõi (ON DELETE SET NULL).
+ */
+export async function deleteDirectiveDocument({ doc, profile }) {
+  if (!doc?.id) throw new Error('Thiếu mã văn bản cần xóa.');
+
+  // 1. Xóa tệp vật lý trên Private Storage (R2/MinIO) nếu là tệp tải lên trực tiếp
+  if (doc.source_type === 'upload' && doc.storage_path && doc.storage_bucket) {
+    try {
+      await deleteFileFromExternalStorage(doc.storage_path, doc.storage_bucket);
+    } catch (storageErr) {
+      console.warn('[deleteDirectiveDocument] Storage cleanup warning:', storageErr?.message);
+    }
+  }
+
+  // 2. Xóa bản ghi trong bảng directive_documents (RLS kiểm tra quyền ở DB)
+  const { error } = await supabase.from('directive_documents').delete().eq('id', doc.id);
+  if (error) throw error;
+
+  // 3. Ghi nhật ký kiểm toán
+  await supabase.from('directive_audit_logs').insert({
+    actor_id: profile?.id || null,
+    actor_name: profile?.full_name || profile?.email || 'Người dùng',
+    actor_role: profile?.role || 'user',
+    action_type: 'delete_document',
+    summary: `Xóa văn bản khỏi kho nguồn: ${doc.doc_code ? `[${doc.doc_code}] ` : ''}${doc.title}`,
+    before_data: {
+      id: doc.id,
+      doc_code: doc.doc_code,
+      title: doc.title,
+      source_type: doc.source_type,
+      file_name: doc.file_name,
+    },
+  });
+
+  await writeLog({
+    actorId: profile?.id,
+    actorName: profile?.full_name,
+    actorRole: profile?.role,
+    action: 'Xóa văn bản nguồn chỉ đạo',
+    taskCode: doc.doc_code || null,
+    note: `Đã xóa "${doc.title}" (${doc.source_type === 'gdrive' ? 'chỉ xóa khỏi kho app, giữ nguyên tệp trên Google Drive' : 'đã xóa khỏi kho & storage'})`,
+  });
+
+  return true;
 }
 
 // ── 3. SỔ THEO DÕI NHIỆM VỤ CHỈ ĐẠO ─────────────────────────────

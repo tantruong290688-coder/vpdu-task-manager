@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Upload, Sparkles, ShieldAlert, CheckCircle2, XCircle, FileText,
-  Cloud, Loader2, RefreshCw, AlertTriangle, CopyCheck, ExternalLink,
+  Cloud, Loader2, RefreshCw, AlertTriangle, CopyCheck, ExternalLink, Trash2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
@@ -16,6 +16,7 @@ import {
 import {
   analyzeDocumentWithAi,
   confirmAiProposal,
+  deleteDirectiveDocument,
   intakeDirectiveDocument,
   rejectAiProposal,
   syncGdriveDocuments,
@@ -45,6 +46,7 @@ export default function DirectiveDocumentsTab({
   const [uploading, setUploading] = useState(false);
 
   const [analyzingId, setAnalyzingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
   const [processingProposalId, setProcessingProposalId] = useState(null);
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [selectedLibraryDocId, setSelectedLibraryDocId] = useState('');
@@ -193,6 +195,30 @@ export default function DirectiveDocumentsTab({
       toast.error(err.message);
     } finally {
       setProcessingProposalId(null);
+    }
+  };
+
+  const handleDeleteDocument = async (doc) => {
+    const driveNote =
+      doc.source_type === 'gdrive'
+        ? '\n(Lưu ý: Chỉ xóa bản ghi khỏi kho Web App, KHÔNG xóa tệp gốc trên Google Drive.)'
+        : doc.source_type === 'upload'
+        ? '\n(Tệp đã tải lên trên kho lưu trữ riêng cũng sẽ được dọn sạch.)'
+        : '';
+    const confirmed = window.confirm(
+      `Bạn có chắc muốn xóa văn bản "${doc.doc_code ? `[${doc.doc_code}] ` : ''}${doc.title}" khỏi Kho văn bản nguồn?${driveNote}\nCác nhiệm vụ chỉ đạo đã xác nhận trong sổ theo dõi sẽ KHÔNG bị mất.`
+    );
+    if (!confirmed) return;
+
+    setDeletingId(doc.id);
+    try {
+      await deleteDirectiveDocument({ doc, profile });
+      toast.success('Đã xóa văn bản khỏi kho nguồn');
+      onChanged?.();
+    } catch (err) {
+      toast.error(err.message || 'Không thể xóa văn bản (chỉ Lãnh đạo VP/quản trị phân hệ có quyền xóa)');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -546,11 +572,19 @@ export default function DirectiveDocumentsTab({
                     <p className="text-[13px] font-extrabold text-slate-800 dark:text-white">{doc.title}</p>
                     <p className="text-[11px] text-slate-500">
                       {catLabel} • {doc.issuing_authority || '—'} • Ngày BH: {fmtDateVn(doc.issued_date)}
+                      {' • '}Nguồn:{' '}
+                      <strong>
+                        {doc.source_type === 'gdrive'
+                          ? 'Google Drive'
+                          : doc.source_type === 'upload'
+                          ? 'Tải lên (Storage riêng)'
+                          : 'Nhập trực tiếp'}
+                      </strong>
                       {doc.content_sha256 ? ` • SHA-256: ${doc.content_sha256.slice(0, 10)}…` : ''}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     {doc.storage_url && !isSecret && (
                       <a
                         href={doc.storage_url}
@@ -573,6 +607,17 @@ export default function DirectiveDocumentsTab({
                           : !doc.allow_ai_processing
                           ? 'Xác nhận phi mật & AI phân tích'
                           : 'AI phân tích'}
+                      </button>
+                    )}
+                    {canSyncDrive && (
+                      <button
+                        disabled={deletingId === doc.id}
+                        onClick={() => handleDeleteDocument(doc)}
+                        title="Xóa văn bản khỏi kho nguồn"
+                        className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors disabled:opacity-50"
+                      >
+                        {deletingId === doc.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                        Xóa
                       </button>
                     )}
                   </div>

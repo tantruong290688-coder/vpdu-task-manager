@@ -19,7 +19,7 @@ async function listUsers(db, res) {
 
   const { data: profiles } = await db
     .from('profiles')
-    .select('id, full_name, role, status, is_online, last_seen_at, last_login_at, created_at');
+    .select('*');
 
   const profileMap = {};
   (profiles || []).forEach(p => { profileMap[p.id] = p; });
@@ -33,6 +33,10 @@ async function listUsers(db, res) {
       email: u.email || '',
       full_name: p.full_name || u.user_metadata?.full_name || u.email?.split('@')[0] || '',
       role: p.role || u.user_metadata?.role || 'staff',
+      position: p.position || '',
+      can_manage_directives: Boolean(p.can_manage_directives),
+      can_approve_directives: Boolean(p.can_approve_directives),
+      agency_id: p.agency_id || null,
       status: isBanned ? 'locked' : (p.status || 'active'),
       is_locked: isBanned || p.status === 'locked' || false,
       is_online: p.is_online || false,
@@ -75,22 +79,32 @@ async function createUser(db, d, res) {
   }
 
   // Upsert profile với fallback nếu trigger chưa chạy
-  await db.from('profiles').upsert({
+  const profilePayload = {
     id: authUser.id,
     email: d.email,
     full_name: d.full_name || '',
     role: d.role || 'staff',
     status: 'active',
     is_locked: false,
-  }, { onConflict: 'id', ignoreDuplicates: false });
+  };
+  if (typeof d.can_manage_directives === 'boolean') profilePayload.can_manage_directives = d.can_manage_directives;
+  if (typeof d.can_approve_directives === 'boolean') profilePayload.can_approve_directives = d.can_approve_directives;
+  if (d.agency_id !== undefined) profilePayload.agency_id = d.agency_id || null;
+
+  await db.from('profiles').upsert(profilePayload, { onConflict: 'id', ignoreDuplicates: false });
 
   return ok(res, { userId: authUser.id });
 }
 
 async function updateUser(db, d, res) {
   if (!d.userId) throw new Error('Thiếu userId');
+  const updatePayload = { full_name: d.full_name, role: d.role };
+  if (typeof d.can_manage_directives === 'boolean') updatePayload.can_manage_directives = d.can_manage_directives;
+  if (typeof d.can_approve_directives === 'boolean') updatePayload.can_approve_directives = d.can_approve_directives;
+  if (d.agency_id !== undefined) updatePayload.agency_id = d.agency_id || null;
+
   await Promise.all([
-    db.from('profiles').update({ full_name: d.full_name, role: d.role }).eq('id', d.userId),
+    db.from('profiles').update(updatePayload).eq('id', d.userId),
     db.auth.admin.updateUserById(d.userId, { user_metadata: { full_name: d.full_name, role: d.role } }),
   ]);
   return ok(res);

@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RotateCcw, Filter, Pin, Hourglass, Rocket, CheckSquare, AlertCircle, AlertTriangle, Smartphone, Flag, PieChart, Clock, BarChart3 } from 'lucide-react';
+import { RotateCcw, Filter, Pin, Hourglass, Rocket, CheckSquare, AlertCircle, AlertTriangle, Smartphone, Flag, PieChart, Clock, BarChart3, Landmark, FileSearch, FileUp, UserX, MessageSquareWarning, ArrowRight } from 'lucide-react';
 import { PieChart as RechartsPie, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { useDashboardStats } from '../hooks/useDashboardStats';
+import { useDirectiveDashboardStats } from '../hooks/useDirectives';
 import { useTasks } from '../hooks/useTasks';
 import { useNotifications } from '../hooks/useNotifications';
 import { useAuth } from '../context/AuthContext';
@@ -10,10 +12,42 @@ import RiskTasksWidget from '../components/Dashboard/RiskTasksWidget';
 import WeatherWidget from '../components/Dashboard/WeatherWidget';
 import { getUserAvatar } from '../utils/avatarHelper';
 
+function getDirectivePeriodDates(preset) {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  if (preset === 'month') {
+    return {
+      startDate: `${y}-${String(m).padStart(2, '0')}-01`,
+      endDate: new Date(y, m, 0).toISOString().slice(0, 10),
+    };
+  }
+  if (preset === 'quarter') {
+    const q = Math.ceil(m / 3);
+    return {
+      startDate: `${y}-${String((q - 1) * 3 + 1).padStart(2, '0')}-01`,
+      endDate: new Date(y, q * 3, 0).toISOString().slice(0, 10),
+    };
+  }
+  if (preset === 'year') {
+    return { startDate: `${y}-01-01`, endDate: `${y}-12-31` };
+  }
+  return { startDate: '', endDate: '' };
+}
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const { profile } = useAuth();
+  const [dirPeriodPreset, setDirPeriodPreset] = useState('all');
+  const [dirStartDate, setDirStartDate] = useState('');
+  const [dirEndDate, setDirEndDate] = useState('');
+
   const { data: statsData, isLoading: isStatsLoading, refetch: refetchStats } = useDashboardStats(profile?.id, profile?.role);
+  const { data: dirStats, refetch: refetchDirStats } = useDirectiveDashboardStats({
+    startDate: dirStartDate || null,
+    endDate: dirEndDate || null,
+    enabled: Boolean(profile?.id),
+  });
   
   const { data: tasksData } = useTasks({ 
     filters: {}, 
@@ -34,7 +68,26 @@ export default function Dashboard() {
 
   const handleRefresh = () => {
     refetchStats();
+    refetchDirStats();
   };
+
+  const handleDirPeriodPreset = (preset) => {
+    setDirPeriodPreset(preset);
+    if (preset === 'custom') return;
+    const { startDate, endDate } = getDirectivePeriodDates(preset);
+    setDirStartDate(startDate);
+    setDirEndDate(endDate);
+  };
+
+  const smartAlerts = [
+    { label: 'Cần xử lý hôm nay', value: dirStats?.dueToday ?? 0, color: 'text-rose-600 bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900', icon: Clock, to: '/directives?filter=due_today' },
+    { label: 'Sắp đến hạn (≤2 ngày)', value: dirStats?.dueSoon2d ?? 0, color: 'text-amber-700 bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900', icon: AlertTriangle, to: '/directives?filter=due_soon' },
+    { label: 'Nhiệm vụ quá hạn', value: dirStats?.overdue ?? 0, color: 'text-red-700 bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900', icon: AlertCircle, to: '/directives?filter=overdue' },
+    { label: 'Chờ kiểm tra kết quả', value: dirStats?.pendingReview ?? 0, color: 'text-violet-700 bg-violet-50 dark:bg-violet-950/30 border-violet-200 dark:border-violet-900', icon: FileSearch, to: '/directives?filter=pending_review' },
+    { label: 'Văn bản mới chờ phân tích', value: dirStats?.pendingDocuments ?? 0, color: 'text-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-900', icon: FileUp, to: '/directives?tab=documents' },
+    { label: 'Chưa giao CV theo dõi', value: dirStats?.unassignedSpecialist ?? 0, color: 'text-sky-700 bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-900', icon: UserX, to: '/directives?filter=unassigned' },
+    { label: 'Khó khăn cần báo cáo LĐ', value: dirStats?.hasDifficulties ?? 0, color: 'text-orange-700 bg-orange-50 dark:bg-orange-950/30 border-orange-200 dark:border-orange-900', icon: MessageSquareWarning, to: '/directives?filter=difficulties' },
+  ];
 
   const executionCards = [
     { label: 'Tổng số nhiệm vụ', value: stats.total,      desc: 'Tổng số dòng nhiệm vụ trong phạm vi đang xem.', icon: Pin,          iconBg: 'bg-cyan-50',    iconColor: 'text-cyan-500',    filter: '' },
@@ -125,11 +178,13 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Cụm I: Quản lý Thực hiện */}
+      {/* Cụm I: Quản lý Thực hiện (Khu vực A: Nhiệm vụ nội bộ Văn phòng) */}
       <div className="mt-8 mb-4">
         <div className="flex items-center gap-3 mb-4">
           <div className="h-6 w-1.5 bg-blue-600 rounded-full"></div>
-          <h2 className="text-[15px] md:text-[17px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-wider">I. Quản lý Thực hiện</h2>
+          <h2 className="text-[15px] md:text-[17px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-wider">
+            A. Nhiệm vụ nội bộ Văn phòng — I. Quản lý Thực hiện
+          </h2>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-5 gap-2.5 md:gap-4">
           {executionCards.map((card, idx) => (
@@ -270,6 +325,176 @@ export default function Dashboard() {
                 />
               </BarChart>
             </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+      {/* ════════════════════════════════════════════════════════════════════ */}
+      {/* KHU VỰC B: TÌNH HÌNH THỰC HIỆN NHIỆM VỤ CHỈ ĐẠO CỦA ĐẢNG ỦY (Mục 12) */}
+      {/* Thống kê độc lập hoàn toàn với nhiệm vụ nội bộ — KHÔNG cộng trùng lặp */}
+      {/* ════════════════════════════════════════════════════════════════════ */}
+      <div className="mt-10 pt-6 border-t-2 border-slate-200/80 dark:border-slate-800 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-7 w-1.5 bg-[#b91c1c] rounded-full"></div>
+            <div>
+              <h2 className="text-[16px] md:text-[18px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
+                <Landmark size={18} className="text-[#b91c1c]" />
+                B. Tình hình thực hiện nhiệm vụ chỉ đạo của Đảng ủy
+              </h2>
+              <p className="text-[11px] text-slate-500 font-medium">
+                Thống kê riêng theo cơ quan, đơn vị & chủ thể giao nhiệm vụ (tách bạch nhiệm vụ nội bộ Văn phòng).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-white dark:bg-[#0f172a] p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+              {[
+                { id: 'all', label: 'Tất cả' },
+                { id: 'month', label: 'Tháng' },
+                { id: 'quarter', label: 'Quý' },
+                { id: 'year', label: 'Năm' },
+                { id: 'custom', label: 'Tùy chọn' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => handleDirPeriodPreset(p.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                    dirPeriodPreset === p.id
+                      ? 'bg-[#b91c1c] text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            {dirPeriodPreset === 'custom' && (
+              <div className="flex items-center gap-1 text-[11px]">
+                <input
+                  type="date"
+                  value={dirStartDate}
+                  onChange={(e) => setDirStartDate(e.target.value)}
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+                <span>→</span>
+                <input
+                  type="date"
+                  value={dirEndDate}
+                  onChange={(e) => setDirEndDate(e.target.value)}
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+              </div>
+            )}
+            <button
+              onClick={() => navigate('/directives')}
+              className="px-3.5 py-2 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-[12px] font-bold flex items-center gap-1.5 shadow-sm"
+            >
+              Mở sổ theo dõi <ArrowRight size={14} />
+            </button>
+          </div>
+        </div>
+
+        {/* Bảng cảnh báo thông minh 7 chỉ báo (click mở thẳng danh sách lọc) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
+          {smartAlerts.map((al, idx) => {
+            const Icon = al.icon;
+            return (
+              <button
+                key={idx}
+                onClick={() => navigate(al.to)}
+                className={`p-3.5 rounded-2xl border text-left transition-all hover:shadow-md hover:-translate-y-0.5 ${al.color}`}
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <Icon size={17} />
+                  <span className="text-xl font-black">{al.value}</span>
+                </div>
+                <p className="text-[11px] font-extrabold leading-tight">{al.label}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Thẻ tổng quan nhiệm vụ chỉ đạo */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div onClick={() => navigate('/directives')} className="cursor-pointer bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-red-400 transition-all shadow-sm">
+            <p className="text-[11px] font-bold uppercase text-slate-400">Tổng nhiệm vụ chỉ đạo</p>
+            <p className="text-2xl font-black text-slate-800 dark:text-white mt-1">{dirStats?.total ?? 0}</p>
+          </div>
+          <div onClick={() => navigate('/directives')} className="cursor-pointer bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-blue-400 transition-all shadow-sm">
+            <p className="text-[11px] font-bold uppercase text-slate-400">Đang theo dõi</p>
+            <p className="text-2xl font-black text-blue-600 mt-1">{dirStats?.activeTotal ?? 0}</p>
+          </div>
+          <div onClick={() => navigate('/directives?filter=closed')} className="cursor-pointer bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 transition-all shadow-sm">
+            <p className="text-[11px] font-bold uppercase text-slate-400">Hoàn thành / Kết thúc</p>
+            <p className="text-2xl font-black text-emerald-600 mt-1">{dirStats?.completedTotal ?? 0}</p>
+          </div>
+          <div onClick={() => navigate('/directives?tab=reports')} className="cursor-pointer bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-sky-400 transition-all shadow-sm">
+            <p className="text-[11px] font-bold uppercase text-slate-400">Tỷ lệ hoàn thành chỉ đạo</p>
+            <p className="text-2xl font-black text-sky-600 mt-1">
+              {dirStats?.total > 0 ? ((dirStats.completedTotal / dirStats.total) * 100).toFixed(1) : '0'}%
+            </p>
+          </div>
+        </div>
+
+        {/* Thống kê theo Cơ quan, đơn vị & Chủ thể giao nhiệm vụ */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white dark:bg-[#0f172a] p-5 rounded-[24px] border border-slate-200 dark:border-slate-800 shadow-sm">
+            <h3 className="text-[14px] font-black text-slate-800 dark:text-white uppercase mb-3">
+              Thống kê theo Cơ quan, đơn vị thực hiện
+            </h3>
+            {(dirStats?.byAgency || []).length === 0 ? (
+              <p className="text-[12px] text-slate-400 italic py-6 text-center">Chưa có dữ liệu nhiệm vụ chỉ đạo trong khoảng thời gian chọn.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {dirStats.byAgency.slice(0, 8).map((ag, i) => {
+                  const pct = ag.total > 0 ? Math.round((ag.completed / ag.total) * 100) : 0;
+                  return (
+                    <div key={i} className="space-y-1">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-bold text-slate-700 dark:text-slate-200 truncate pr-2">{ag.name}</span>
+                        <span className="shrink-0 font-bold text-slate-500">
+                          <strong className="text-emerald-600">{ag.completed}</strong>/{ag.total} HT
+                          {ag.overdue > 0 && <span className="text-red-600 ml-1.5">({ag.overdue} quá hạn)</span>}
+                        </span>
+                      </div>
+                      <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-[#b91c1c] rounded-full transition-all" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-[#0f172a] p-5 rounded-[24px] border border-slate-200 dark:border-slate-800 shadow-sm">
+            <h3 className="text-[14px] font-black text-slate-800 dark:text-white uppercase mb-3">
+              Thống kê theo Chủ thể giao nhiệm vụ
+            </h3>
+            {(dirStats?.byIssuer || []).length === 0 ? (
+              <p className="text-[12px] text-slate-400 italic py-6 text-center">Chưa có dữ liệu chủ thể giao nhiệm vụ.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {dirStats.byIssuer.map((isr, i) => {
+                  const pct = isr.total > 0 ? Math.round((isr.completed / isr.total) * 100) : 0;
+                  return (
+                    <div key={i} className="space-y-1">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">{isr.name}</span>
+                        <span className="font-bold text-slate-500">
+                          <strong className="text-blue-600">{isr.completed}</strong>/{isr.total} HT
+                          {isr.overdue > 0 && <span className="text-red-600 ml-1.5">({isr.overdue} quá hạn)</span>}
+                        </span>
+                      </div>
+                      <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-indigo-600 rounded-full transition-all" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

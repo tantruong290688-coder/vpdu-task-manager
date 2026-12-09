@@ -18,6 +18,7 @@ const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const Schedules = lazy(() => import('./pages/Schedules'));
 const ScheduleDetail = lazy(() => import('./pages/ScheduleDetail'));
 const StaffPerformance = lazy(() => import('./pages/StaffPerformance'));
+const Directives = lazy(() => import('./pages/Directives'));
 
 // ── Loading Fallback ─────────────────────────────────────────────────────────
 const PageLoader = () => (
@@ -219,6 +220,10 @@ const router = createBrowserRouter([
           {
             path: 'performance',
             element: <ErrorBoundary><StaffPerformance /></ErrorBoundary>,
+          },
+          {
+            path: 'directives',
+            element: <ErrorBoundary><Directives /></ErrorBoundary>,
           },
         ],
       },

@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import Header from '../components/Header';
 import ChatPopup from '../components/Chat/ChatPopup';
+import SharedAiAssistant from '../components/AI/SharedAiAssistant';
 import { usePresence } from '../hooks/usePresence';
 import { useMessage } from '../context/MessageContext';
 import AppBadgeSync from '../components/Notifications/AppBadgeSync';
@@ -38,6 +39,7 @@ export default function MainLayout() {
         </main>
       </div>
       <ChatPopup />
+      <SharedAiAssistant />
       <AppBadgeSync />
     </div>
   );

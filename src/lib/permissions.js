@@ -7,7 +7,8 @@ export const ROLES = {
   MANAGER: 'manager',
   STAFF: 'staff',
   SPECIALIST: 'specialist',
-  VIEWER: 'viewer'
+  VIEWER: 'viewer',
+  AGENCY: 'agency'
 };
 
 /**
@@ -187,4 +188,78 @@ export function canCreateTask(profile) {
     (profile.role === ROLES.ADMIN || profile.role === ROLES.MANAGER) && 
     profile.role !== ROLES.VIEWER
   );
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PHÂN QUYỀN PHÂN HỆ THEO DÕI NHIỆM VỤ CHỈ ĐẠO (Mục 14)
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Lãnh đạo Văn phòng / người được cấp quyền quản lý phân hệ chỉ đạo
+ */
+export function canManageDirectives(profile) {
+  if (!profile) return false;
+  if (profile.role === ROLES.VIEWER || profile.role === ROLES.AGENCY) return false;
+  return (
+    profile.role === ROLES.MANAGER ||
+    profile.role === ROLES.ADMIN ||
+    Boolean(profile.can_manage_directives)
+  );
+}
+
+/**
+ * Quyền phê duyệt kết quả, xác nhận hoàn thành / kết thúc theo dõi và mở lại nhiệm vụ chỉ đạo.
+ * LƯU Ý BẮT BUỘC: Quản trị viên kỹ thuật (role = admin) KHÔNG mặc nhiên có quyền phê duyệt nghiệp vụ
+ * trừ khi được gán tường minh cờ can_approve_directives = true trong CSDL.
+ */
+export function canApproveDirectives(profile) {
+  if (!profile) return false;
+  if (profile.role === ROLES.VIEWER || profile.role === ROLES.AGENCY) return false;
+  return Boolean(profile.can_approve_directives);
+}
+
+/**
+ * Quyền giao chuyên viên Văn phòng theo dõi nhiệm vụ chỉ đạo (tạo liên kết nhiệm vụ nội bộ)
+ */
+export function canAssignDirectiveSpecialist(profile) {
+  if (!profile) return false;
+  if (profile.role === ROLES.VIEWER || profile.role === ROLES.AGENCY) return false;
+  return (
+    profile.role === ROLES.MANAGER ||
+    Boolean(profile.can_manage_directives) ||
+    Boolean(profile.can_approve_directives)
+  );
+}
+
+/**
+ * Quyền cập nhật tiến độ, ghi chú đôn đốc, khó khăn vướng mắc của nhiệm vụ chỉ đạo
+ */
+export function canUpdateDirectiveTask(profile, directiveTask) {
+  if (!profile || !directiveTask) return false;
+  if (profile.role === ROLES.VIEWER) return false;
+  if (directiveTask.tracking_closed) return false; // Nhiệm vụ đã đóng phải được người có thẩm quyền mở lại
+  if (canManageDirectives(profile) || canApproveDirectives(profile)) return true;
+  if (profile.id && directiveTask.monitor_specialist_id && directiveTask.monitor_specialist_id === profile.id) return true;
+  if (profile.role === ROLES.AGENCY && profile.agency_id && directiveTask.lead_agency_id === profile.agency_id) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Quyền nộp báo cáo kết quả & minh chứng cho nhiệm vụ chỉ đạo
+ */
+export function canSubmitDirectiveReport(profile, directiveTask) {
+  if (!profile || !directiveTask) return false;
+  if (profile.role === ROLES.VIEWER) return false;
+  if (directiveTask.tracking_closed) return false;
+  if (canManageDirectives(profile) || canApproveDirectives(profile)) return true;
+  if (profile.id && directiveTask.monitor_specialist_id && directiveTask.monitor_specialist_id === profile.id) return true;
+  if (profile.role === ROLES.AGENCY && profile.agency_id) {
+    return (
+      directiveTask.lead_agency_id === profile.agency_id ||
+      (directiveTask.coordinating_agency_ids || []).includes(profile.agency_id)
+    );
+  }
+  return false;
 }

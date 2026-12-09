@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Send, LayoutList, ClipboardList, History, Settings, X, MessageSquare, ListTodo, Bell, Calendar, TrendingUp } from 'lucide-react';
+import { LayoutDashboard, Send, LayoutList, ClipboardList, History, Settings, X, MessageSquare, ListTodo, Bell, Calendar, TrendingUp, Landmark } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useMessage } from '../context/MessageContext';
@@ -19,11 +19,12 @@ export default function Sidebar({ isOpen, onClose }) {
 
   const menus = [
     { name: 'Dashboard', path: '/', icon: LayoutDashboard },
-    { name: 'Lịch công tác', path: '/schedules', icon: Calendar },
-    { name: 'Giao nhiệm vụ', path: '/tasks', icon: Send, hiddenFor: ['viewer', 'staff', 'specialist'] },
+    { name: 'Nhiệm vụ chỉ đạo', path: '/directives', icon: Landmark },
+    { name: 'Lịch công tác', path: '/schedules', icon: Calendar, hiddenFor: ['agency'] },
+    { name: 'Giao nhiệm vụ', path: '/tasks', icon: Send, hiddenFor: ['viewer', 'staff', 'specialist', 'agency'] },
     { name: 'Tất cả nhiệm vụ', path: '/all-tasks', icon: LayoutList, restricted: true },
-    { name: 'Nhiệm vụ của tôi', path: '/my-tasks', icon: ClipboardList, hiddenFor: ['viewer'] },
-    { name: 'To-do cá nhân', path: '/todo', icon: ListTodo },
+    { name: 'Nhiệm vụ của tôi', path: '/my-tasks', icon: ClipboardList, hiddenFor: ['viewer', 'agency'] },
+    { name: 'To-do cá nhân', path: '/todo', icon: ListTodo, hiddenFor: ['agency'] },
     { name: 'Thông báo', path: '/notifications', icon: Bell, badge: notifUnread, hiddenFor: ['viewer'] },
     { name: 'Phân tích Hiệu suất', path: '/performance', icon: TrendingUp, restricted: true },
     { name: 'Nhật ký thao tác', path: '/logs', icon: History, restricted: true },

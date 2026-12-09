@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 import { createClient } from '@supabase/supabase-js';
 import webpush from 'web-push';
+import { runDirectiveMonitor } from '../../server/directives/cronMonitor.js';
 
 function getServiceClient() {
   const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -148,11 +149,21 @@ export default async function handler(req, res) {
       }
     }
 
+    // 3. Chạy tác vụ rà soát & đôn đốc tự động phân hệ Nhiệm vụ chỉ đạo (Mục 9)
+    let directiveResult = null;
+    try {
+      directiveResult = await runDirectiveMonitor({ db, sendPushToUser });
+    } catch (dirErr) {
+      console.error('[cron/deadline-reminder:directive]', dirErr.message);
+      directiveResult = { success: false, error: dirErr.message };
+    }
+
     return res.status(200).json({
       success: true,
       upcoming: (upcomingTasks || []).length,
       overdue:  (overdueTasks  || []).length,
       notifications: notifCount,
+      directiveMonitor: directiveResult,
     });
   } catch (e) {
     console.error('[cron/deadline-reminder]', e.message);

@@ -15,7 +15,8 @@ export default function Header({ onMenuClick }) {
   const navigate = useNavigate();
 
   let title = "Dashboard quản trị";
-  if (location.pathname.includes('/tasks')) title = "Giao nhiệm vụ";
+  if (location.pathname.includes('/directives')) title = "Theo dõi nhiệm vụ chỉ đạo";
+  else if (location.pathname.includes('/tasks')) title = "Giao nhiệm vụ";
   else if (location.pathname.includes('/all-tasks')) title = "Tất cả nhiệm vụ";
   else if (location.pathname.includes('/my-tasks')) title = "Nhiệm vụ của tôi";
   else if (location.pathname.includes('/logs')) title = "Nhật ký thao tác";

@@ -37,13 +37,14 @@ const relTime = (ts) => {
   return d.toLocaleDateString('vi-VN');
 };
 
-const ROLE_LABELS = { admin: 'Quản trị', manager: 'Quản lý', specialist: 'Chuyên viên', staff: 'Nhân viên', viewer: 'Người theo dõi' };
+const ROLE_LABELS = { admin: 'Quản trị', manager: 'Quản lý', specialist: 'Chuyên viên', staff: 'Nhân viên', viewer: 'Người theo dõi', agency: 'Cơ quan / Đơn vị' };
 const ROLE_COLORS = {
   admin: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-400',
   manager: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
   specialist: 'bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
   staff: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
   viewer: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
+  agency: 'bg-teal-50 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400',
 };
 
 // ── Sub-components ────────────────────────────────────────────────────────────
@@ -107,9 +108,10 @@ function RoleSelect({ value, onChange }) {
     <select value={value} onChange={onChange} className={inputCls}>
       <option value="staff">Nhân viên</option>
       <option value="specialist">Chuyên viên</option>
-      <option value="viewer">Người theo dõi (View-only)</option>
-      <option value="manager">Quản lý</option>
-      <option value="admin">Quản trị</option>
+      <option value="agency">Cơ quan / Đơn vị trực thuộc</option>
+      <option value="viewer">Người theo dõi (Lãnh đạo ĐU / View-only)</option>
+      <option value="manager">Quản lý (Lãnh đạo VP)</option>
+      <option value="admin">Quản trị hệ thống</option>
     </select>
   );
 }
@@ -129,7 +131,7 @@ export default function Admin() {
 
   // Form states
   const [createForm, setCreateForm] = useState({ full_name: '', email: '', role: 'staff', password: '', method: 'password' });
-  const [editForm, setEditForm] = useState({ full_name: '', role: 'staff' });
+  const [editForm, setEditForm] = useState({ full_name: '', role: 'staff', can_manage_directives: false, can_approve_directives: false });
   const [newPwd, setNewPwd] = useState('');
   
   const isAdmin = profile?.role === 'admin';
@@ -394,7 +396,7 @@ export default function Admin() {
                         {isAdmin && (
                           <td className="px-5 py-4">
                             <div className="flex items-center justify-center gap-1">
-                              <button title="Chỉnh sửa" onClick={() => { setSelectedUser(u); setEditForm({ full_name: u.full_name || '', role: u.role || 'staff' }); setModal('edit'); }}
+                              <button title="Chỉnh sửa" onClick={() => { setSelectedUser(u); setEditForm({ full_name: u.full_name || '', role: u.role || 'staff', can_manage_directives: Boolean(u.can_manage_directives), can_approve_directives: Boolean(u.can_approve_directives) }); setModal('edit'); }}
                                 className="p-2 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors">
                                 <Edit size={16} />
                               </button>
@@ -474,7 +476,7 @@ export default function Admin() {
 
                   {isAdmin && (
                     <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <button onClick={() => { setSelectedUser(u); setEditForm({ full_name: u.full_name || '', role: u.role || 'staff' }); setModal('edit'); }}
+                      <button onClick={() => { setSelectedUser(u); setEditForm({ full_name: u.full_name || '', role: u.role || 'staff', can_manage_directives: Boolean(u.can_manage_directives), can_approve_directives: Boolean(u.can_approve_directives) }); setModal('edit'); }}
                         className="flex-1 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-500 hover:text-blue-600 flex items-center justify-center font-medium text-[12px]">
                         Sửa
                       </button>
@@ -536,6 +538,27 @@ export default function Admin() {
           <div><label className={labelCls}>Họ và tên</label>
             <input required type="text" value={editForm.full_name} onChange={e => setEditForm(f => ({ ...f, full_name: e.target.value }))} className={inputCls} /></div>
           <div><label className={labelCls}>Vai trò</label><RoleSelect value={editForm.role} onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))} /></div>
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5 text-[12px]">
+            <p className="font-extrabold text-slate-700 dark:text-slate-200 uppercase text-[10px]">Phân quyền phân hệ Nhiệm vụ chỉ đạo</p>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(editForm.can_manage_directives)}
+                onChange={e => setEditForm(f => ({ ...f, can_manage_directives: e.target.checked }))}
+                className="mt-0.5 rounded text-blue-600"
+              />
+              <span>Quản lý nghiệp vụ chỉ đạo (phân công chuyên viên theo dõi, đồng bộ kho văn bản)</span>
+            </label>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(editForm.can_approve_directives)}
+                onChange={e => setEditForm(f => ({ ...f, can_approve_directives: e.target.checked }))}
+                className="mt-0.5 rounded text-emerald-600"
+              />
+              <span>Phê duyệt hoàn thành &amp; mở lại nhiệm vụ chỉ đạo (chỉ cấp cho Lãnh đạo có thẩm quyền; Quản trị kỹ thuật không mặc nhiên có quyền này)</span>
+            </label>
+          </div>
           <div className="flex gap-3 pt-2">
             <button type="button" onClick={() => setModal(null)} className="flex-1 py-3 font-bold text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-xl">Hủy</button>
             <button type="submit" disabled={submitting} className="flex-1 py-3 font-bold bg-blue-600 text-white rounded-xl disabled:opacity-60">

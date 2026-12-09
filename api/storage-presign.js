@@ -85,13 +85,21 @@ export default async function handler(req, res) {
           return err(res, 403, 'Từ chối truy cập: Bạn chỉ có thể tải lên ảnh đại diện của chính mình');
         }
       } else if (bucket === 'message-attachments') {
-        // Chat attachments path structure:
+        // Chat attachments & directive docs path structure:
         // - private_{receiverId}/{senderId}/{fileName}
         // - room_{roomId}/{senderId}/{fileName}
+        // - directive-docs/{senderId}/{fileName}
         // The senderId (second folder level) MUST match the authenticated user.id
         const parts = filePath.split('/');
         if (parts.length < 2 || parts[1] !== user.id) {
           return err(res, 403, 'Từ chối truy cập: Đường dẫn tệp đính kèm không hợp lệ hoặc không có quyền gửi');
+        }
+        // Bảo mật: chặn tải tệp có nhãn tài liệu mật lên cloud storage thông thường
+        if (
+          parts[0] === 'directive-docs' &&
+          /(^|[\s_\-([])(mat|toi_mat|tuyet_mat|bi_mat_nha_nuoc)($|[\s_\-)\].])/i.test(filePath)
+        ) {
+          return err(res, 403, 'Từ chối tải lên: Phát hiện dấu hiệu tài liệu mật / bí mật nhà nước. Không được lưu lên dịch vụ cloud thông thường.');
         }
       }
 

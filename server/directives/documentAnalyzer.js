@@ -62,6 +62,20 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
     if (error || !data) {
       throw new Error('Không tìm thấy văn bản đầu vào tương ứng.');
     }
+    if (data.is_deleted || data.storage_status === 'trashed') {
+      throw new Error('Văn bản đã được chuyển vào Thùng rác — hệ thống không thực hiện phân tích AI.');
+    }
+    if (data.storage_status === 'archived' && !forceReanalyze) {
+      return {
+        status: 'archived',
+        fromCache: true,
+        message: 'Văn bản đã hoàn thành nhiệm vụ và chuyển sang trạng thái Lưu trữ, không tiếp tục phân tích định kỳ.',
+        documentId: data.id,
+        classification: data.doc_classification,
+        aiResult: data.ai_result,
+        proposals: [],
+      };
+    }
     existingDoc = data;
   }
 

@@ -1,12 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
 import {
-  Settings, Users, Plus, UserPlus, Shield, Lock, Unlock,
+  Settings, Users, Plus, UserPlus, Lock, Unlock,
   Search, X, Loader2, Edit, Key, RefreshCw, Trash2,
-  Circle, ChevronDown, AlertCircle,
+  Circle, AlertCircle, FileText, HardDrive, ScrollText, ShieldAlert,
 } from 'lucide-react';
+import AdminDocumentsTab from '../components/Admin/AdminDocumentsTab';
+import AdminStorageTab from '../components/Admin/AdminStorageTab';
+import AdminLogsTab from '../components/Admin/AdminLogsTab';
+
+const ADMIN_TABS = [
+  { key: 'accounts', label: 'Quản lý tài khoản', icon: Users },
+  { key: 'documents', label: 'Quản lý văn bản chỉ đạo', icon: FileText },
+  { key: 'storage', label: 'Dung lượng lưu trữ', icon: HardDrive },
+  { key: 'logs', label: 'Nhật ký hệ thống', icon: ScrollText },
+];
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 const callApi = async (action, userData = {}) => {
@@ -119,7 +130,18 @@ function RoleSelect({ value, onChange }) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function Admin() {
   const { profile, onlineUsers } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab') || 'accounts';
+  const activeTab = ADMIN_TABS.some((t) => t.key === rawTab) ? rawTab : 'accounts';
+  const setActiveTab = (tabKey) => {
+    const next = new URLSearchParams(searchParams);
+    if (tabKey === 'accounts') next.delete('tab');
+    else next.set('tab', tabKey);
+    setSearchParams(next, { replace: true });
+  };
+
   const [users, setUsers] = useState([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [apiErr, setApiErr] = useState(null);
   const [search, setSearch] = useState('');
@@ -142,6 +164,7 @@ export default function Admin() {
     try {
       const data = await callApi('list_users');
       setUsers(data.users || []);
+      setNowMs(Date.now());
     } catch (e) {
       setApiErr(e.message);
       // Chỉ toast lỗi nếu danh sách đang rỗng (lỗi load lần đầu)
@@ -149,13 +172,18 @@ export default function Admin() {
     } finally {
       setLoading(false);
     }
-  }, [users.length, callApi]);
+  }, [users.length]);
 
   useEffect(() => {
-    fetchUsers();
+    const t = setTimeout(() => {
+      fetchUsers();
+    }, 0);
     // Cần polling 15s/lần để phòng hờ Realtime lỗi, ta vẫn có Data từ DB (Heartbeat fallback)
     const pollId = setInterval(fetchUsers, 15000);
-    return () => clearInterval(pollId);
+    return () => {
+      clearTimeout(t);
+      clearInterval(pollId);
+    };
   }, [fetchUsers]);
 
   // ── Actions ────────────────────────────────────────────────────────────────
@@ -218,78 +246,126 @@ export default function Admin() {
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-24">
 
-      {/* Header */}
-      <div className="bg-white dark:bg-[#111827] rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8">
+      {/* Header + Thanh điều hướng 4 Tab */}
+      <div className="bg-white dark:bg-[#111827] rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-6 md:p-8 space-y-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <div className="w-14 h-14 bg-purple-50 dark:bg-purple-900/20 rounded-2xl flex items-center justify-center text-purple-600">
+            <div className="w-14 h-14 bg-purple-50 dark:bg-purple-900/20 rounded-2xl flex items-center justify-center text-purple-600 shrink-0">
               <Settings size={28} />
             </div>
             <div>
-              <h1 className="text-[24px] font-extrabold text-slate-800 dark:text-white">Quản trị hệ thống</h1>
+              <h1 className="text-[22px] md:text-[24px] font-extrabold text-slate-800 dark:text-white">Quản trị hệ thống</h1>
               <p className="text-[13px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
-                Quản lý tài khoản người dùng — {users.length} tài khoản
+                {activeTab === 'accounts' && `Quản lý tài khoản người dùng — ${users.length} tài khoản`}
+                {activeTab === 'documents' && 'Quản trị kho văn bản chỉ đạo, xóa an toàn, khôi phục & tối ưu bằng AI'}
+                {activeTab === 'storage' && 'Giám sát dung lượng lưu trữ tệp, CSDL và dữ liệu AI theo thời gian thực'}
+                {activeTab === 'logs' && 'Nhật ký kiểm toán hoạt động hệ thống bất biến (chỉ đọc)'}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <button onClick={fetchUsers} disabled={loading}
-              className="p-3 text-slate-400 hover:text-blue-500 bg-slate-50 dark:bg-slate-800 rounded-xl transition-colors" title="Làm mới">
-              <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
-            </button>
-            {isAdmin && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={async () => {
-                    if (window.confirm('CẢNH BÁO: Hành động này sẽ xóa VĨNH VIỄN toàn bộ tin nhắn (riêng và nhóm) trên hệ thống. Bạn có chắc chắn muốn tiếp tục?')) {
-                      if (window.confirm('Xác nhận lần cuối: Bạn thực sự muốn xóa sạch mọi cuộc trò chuyện?')) {
-                        try {
-                          setLoading(true);
-                          const { data: { session } } = await supabase.auth.getSession();
-                          
-                          const response = await fetch('/api/admin/clear-chats', {
-                            method: 'POST',
-                            headers: {
-                              'Content-Type': 'application/json',
-                              'Authorization': `Bearer ${session?.access_token}`
-                            }
-                          });
 
-                          const result = await response.json();
-                          
-                          if (!response.ok) throw new Error(result.error || 'Lỗi không xác định');
-                          
-                          toast.success('Đã xóa sạch toàn bộ tin nhắn trên hệ thống!');
-                        } catch (err) {
-                          console.error('Clear chats error:', err);
-                          toast.error('Lỗi khi xóa tin nhắn: ' + err.message);
-                        } finally {
-                          setLoading(false);
+          {activeTab === 'accounts' && (
+            <div className="flex items-center gap-3">
+              <button onClick={fetchUsers} disabled={loading}
+                className="p-3 text-slate-400 hover:text-blue-500 bg-slate-50 dark:bg-slate-800 rounded-xl transition-colors" title="Làm mới">
+                <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
+              </button>
+              {isAdmin && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={async () => {
+                      if (window.confirm('CẢNH BÁO: Hành động này sẽ xóa VĨNH VIỄN toàn bộ tin nhắn (riêng và nhóm) trên hệ thống. Bạn có chắc chắn muốn tiếp tục?')) {
+                        if (window.confirm('Xác nhận lần cuối: Bạn thực sự muốn xóa sạch mọi cuộc trò chuyện?')) {
+                          try {
+                            setLoading(true);
+                            const { data: { session } } = await supabase.auth.getSession();
+                            
+                            const response = await fetch('/api/admin/clear-chats', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': `Bearer ${session?.access_token}`
+                              }
+                            });
+
+                            const result = await response.json();
+                            
+                            if (!response.ok) throw new Error(result.error || 'Lỗi không xác định');
+                            
+                            toast.success('Đã xóa sạch toàn bộ tin nhắn trên hệ thống!');
+                          } catch (err) {
+                            console.error('Clear chats error:', err);
+                            toast.error('Lỗi khi xóa tin nhắn: ' + err.message);
+                          } finally {
+                            setLoading(false);
+                          }
                         }
                       }
-                    }
-                  }}
-                  disabled={loading}
-                  className="flex items-center gap-2 px-5 py-3 bg-red-100 hover:bg-red-200 text-red-600 font-bold rounded-xl transition-all active:scale-95 disabled:opacity-50"
-                  title="Xóa sạch dữ liệu tin nhắn"
-                >
-                  <Trash2 size={18} />
-                  <span className="hidden sm:inline">Xóa sạch tin nhắn</span>
-                </button>
+                    }}
+                    disabled={loading}
+                    className="flex items-center gap-2 px-5 py-3 bg-red-100 hover:bg-red-200 text-red-600 font-bold rounded-xl transition-all active:scale-95 disabled:opacity-50"
+                    title="Xóa sạch dữ liệu tin nhắn"
+                  >
+                    <Trash2 size={18} />
+                    <span className="hidden sm:inline">Xóa sạch tin nhắn</span>
+                  </button>
 
-                <button onClick={() => setModal('create')}
-                  className="flex items-center gap-2 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-[0_4px_12px_rgba(37,99,235,0.3)] transition-all active:scale-95">
-                  <Plus size={18} /> Tạo tài khoản
-                </button>
-              </div>
-            )}
-          </div>
+                  <button onClick={() => setModal('create')}
+                    className="flex items-center gap-2 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-[0_4px_12px_rgba(37,99,235,0.3)] transition-all active:scale-95">
+                    <Plus size={18} /> Tạo tài khoản
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Thanh Tab 4 phân hệ Quản trị */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 border-t border-slate-100 dark:border-slate-800 pt-4">
+          {ADMIN_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-[13px] font-bold whitespace-nowrap transition-all ${
+                  active
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Icon size={16} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Table card */}
+      {/* Tab 2, 3, 4: Bảo vệ quyền Quản trị viên (kiểm tra song song với API máy chủ) */}
+      {activeTab !== 'accounts' && !isAdmin && (
+        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-[24px] p-6 flex items-start gap-3">
+          <ShieldAlert size={22} className="text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="font-extrabold text-amber-800 dark:text-amber-300 text-[15px]">
+              Giới hạn quyền truy cập quản trị hệ thống
+            </h3>
+            <p className="text-[13px] text-amber-700 dark:text-amber-400 mt-1">
+              Chỉ tài khoản có vai trò <strong>Quản trị hệ thống (Admin)</strong> mới được phép truy cập chức năng quản lý văn bản chỉ đạo, giám sát dung lượng lưu trữ và xem nhật ký hệ thống. Quyền truy cập cũng được kiểm soát nghiêm ngặt tại API và cơ sở dữ liệu.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'documents' && isAdmin && <AdminDocumentsTab />}
+      {activeTab === 'storage' && isAdmin && <AdminStorageTab />}
+      {activeTab === 'logs' && isAdmin && <AdminLogsTab />}
+
+      {/* Tab 1: Quản lý tài khoản (giữ nguyên toàn bộ chức năng hiện có) */}
+      {activeTab === 'accounts' && (
       <div className="bg-white dark:bg-[#111827] rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 overflow-hidden">
 
         {/* Search bar */}
@@ -352,7 +428,7 @@ export default function Admin() {
                     
                     // Fallback: nếu realtime bị mất kết nối, dùng db last_seen_at
                     if (!isOnline && u.is_online && u.last_seen_at) {
-                      const diffSeconds = (Date.now() - new Date(u.last_seen_at).getTime()) / 1000;
+                      const diffSeconds = (nowMs - new Date(u.last_seen_at).getTime()) / 1000;
                       if (diffSeconds < 60) isOnline = true;
                     }
                     
@@ -442,7 +518,7 @@ export default function Admin() {
             filtered.map(u => {
               let isOnline = !!onlineUsers[u.id];
               if (!isOnline && u.is_online && u.last_seen_at) {
-                const diffSeconds = (Date.now() - new Date(u.last_seen_at).getTime()) / 1000;
+                const diffSeconds = (nowMs - new Date(u.last_seen_at).getTime()) / 1000;
                 if (diffSeconds < 60) isOnline = true;
               }
               const locked = u.is_locked || u.status === 'locked';
@@ -502,6 +578,7 @@ export default function Admin() {
           )}
         </div>
       </div>
+      )}
 
       {/* ── Modal: Tạo tài khoản ── */}
       <Modal isOpen={modal === 'create'} onClose={() => setModal(null)} title="Tạo tài khoản mới" icon={UserPlus} iconColor="text-blue-500">

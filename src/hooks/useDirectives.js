@@ -233,7 +233,8 @@ export function useDirectiveDocuments() {
         .order('created_at', { ascending: false })
         .limit(150);
       if (error) throw error;
-      return data || [];
+      // Ẩn các văn bản đã xóa mềm (trong thùng rác) khỏi kho vận hành bình thường
+      return (data || []).filter((d) => !d.is_deleted && d.storage_status !== 'trashed');
     },
     staleTime: 10000,
   });

@@ -1,4 +1,26 @@
 import { createClient } from '@supabase/supabase-js';
+import {
+  listAdminDocuments,
+  getAdminDocumentDetail,
+  updateAdminDocument,
+  softDeleteAdminDocuments,
+  restoreAdminDocuments,
+  inspectHardDeleteImpact,
+  hardDeleteAdminDocuments,
+  reanalyzeAdminDocument,
+} from '../server/admin/documentManager.js';
+import {
+  getAdminStorageOverview,
+  saveAdminStorageConfig,
+  cleanAdminOrphanFiles,
+} from '../server/admin/storageManager.js';
+import {
+  runAdminAiDataAudit,
+  archiveCompletedAdminDocuments,
+} from '../server/admin/aiDataOptimizer.js';
+import { listAdminAuditLogs } from '../server/admin/auditManager.js';
+
+/* global process */
 
 function getAdmin() {
   const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -171,22 +193,118 @@ export default async function handler(req, res) {
 
     // Role PHẢI lấy từ bảng profiles (nguồn tin cậy, do RLS kiểm soát),
     // KHÔNG dùng user_metadata vì user tự ghi được -> leo thang đặc quyền.
-    const { data: profile } = await db.from('profiles').select('role').eq('id', user.id).single();
+    const { data: profile } = await db
+      .from('profiles')
+      .select('id, full_name, email, role, position, can_manage_directives, can_approve_directives, agency_id')
+      .eq('id', user.id)
+      .single();
     const role = profile?.role || 'staff';
+    const isAdminUser = role === 'admin';
 
-    // Nếu không phải admin và muốn làm hành động thay đổi data -> 403
-    if (role !== 'admin' && action !== 'list_users') {
-      return err(res, 403, 'Không có quyền thực hiện. Yêu cầu role admin.');
+    // Các hành động quản trị hệ thống, xóa văn bản, lưu trữ & cấu hình: BẮT BUỘC role === 'admin'
+    if (!isAdminUser && action !== 'list_users') {
+      return err(res, 403, 'Không có quyền thực hiện. Yêu cầu quyền Quản trị hệ thống (admin).');
     }
 
+    const authCtx = {
+      user,
+      profile: profile || { id: user.id, email: user.email, role },
+      db,
+      isAdmin: isAdminUser,
+      isManager: role === 'manager',
+      isViewer: role === 'viewer',
+      isAgency: role === 'agency',
+      canManageDirectives: isAdminUser || role === 'manager' || Boolean(profile?.can_manage_directives),
+      canApproveDirectives: Boolean(profile?.can_approve_directives),
+    };
+
+    const logAdminUserAction = async (actionType, summary, afterData) => {
+      try {
+        await db.from('directive_audit_logs').insert({
+          actor_id: authCtx.profile.id,
+          actor_name: authCtx.profile.full_name || authCtx.profile.email || user.email,
+          actor_role: role,
+          action_type: actionType,
+          target_type: 'user_account',
+          target_label: userData?.email || userData?.full_name || userData?.userId || '',
+          summary,
+          after_data: afterData || null,
+        });
+      } catch {
+        // Không chặn luồng chính nếu bảng audit chưa sẵn sàng
+      }
+    };
+
     switch (action) {
+      // ── Tab 1: Quản lý tài khoản (giữ nguyên 100%) ──
       case 'list_users':     return await listUsers(db, res);
-      case 'create_user':    return await createUser(db, userData, res);
-      case 'update_user':    return await updateUser(db, userData, res);
-      case 'reset_password': return await resetPassword(db, userData, res);
-      case 'toggle_lock':    return await toggleLock(db, userData, res);
-      case 'delete_user':    return await deleteUser(db, userData, res);
-      default:               return err(res, 400, `Hành động không hợp lệ: ${action}`);
+      case 'create_user': {
+        await logAdminUserAction('admin_create_user', `Tạo tài khoản mới: ${userData?.email || ''}`, { role: userData?.role });
+        return await createUser(db, userData, res);
+      }
+      case 'update_user': {
+        await logAdminUserAction('admin_update_user', `Cập nhật tài khoản: ${userData?.full_name || userData?.userId}`, {
+          role: userData?.role,
+          can_manage_directives: userData?.can_manage_directives,
+          can_approve_directives: userData?.can_approve_directives,
+        });
+        return await updateUser(db, userData, res);
+      }
+      case 'reset_password': {
+        await logAdminUserAction('admin_reset_password', `Đặt lại mật khẩu cho tài khoản ${userData?.userId}`, null);
+        return await resetPassword(db, userData, res);
+      }
+      case 'toggle_lock': {
+        await logAdminUserAction('admin_toggle_lock', `${userData?.isLocked ? 'Khóa' : 'Mở khóa'} tài khoản ${userData?.userId}`, { isLocked: userData?.isLocked });
+        return await toggleLock(db, userData, res);
+      }
+      case 'delete_user': {
+        await logAdminUserAction('admin_delete_user', `Xóa tài khoản ${userData?.userId}`, null);
+        return await deleteUser(db, userData, res);
+      }
+
+      // ── Tab 2: Quản lý văn bản chỉ đạo ──
+      case 'doc_list':
+        return ok(res, await listAdminDocuments({ db, params: userData }));
+      case 'doc_detail':
+        return ok(res, await getAdminDocumentDetail({ db, documentId: userData?.documentId }));
+      case 'doc_update':
+        return ok(res, await updateAdminDocument({ db, profile: authCtx.profile, payload: userData }));
+      case 'doc_soft_delete':
+        return ok(res, await softDeleteAdminDocuments({ db, profile: authCtx.profile, documentIds: userData?.documentIds, reason: userData?.reason }));
+      case 'doc_restore':
+        return ok(res, await restoreAdminDocuments({ db, profile: authCtx.profile, documentIds: userData?.documentIds }));
+      case 'doc_inspect_hard_delete':
+        return ok(res, await inspectHardDeleteImpact({ db, documentIds: userData?.documentIds }));
+      case 'doc_hard_delete':
+        return ok(res, await hardDeleteAdminDocuments({
+          db,
+          profile: authCtx.profile,
+          documentIds: userData?.documentIds,
+          confirmPhrase: userData?.confirmPhrase,
+          reason: userData?.reason,
+        }));
+      case 'doc_reanalyze':
+        return ok(res, await reanalyzeAdminDocument({ auth: authCtx, documentId: userData?.documentId }));
+      case 'doc_archive':
+        return ok(res, await archiveCompletedAdminDocuments({ db, profile: authCtx.profile, documentIds: userData?.documentIds }));
+      case 'doc_ai_audit':
+        return ok(res, await runAdminAiDataAudit({ auth: authCtx, includeAiNarrative: userData?.includeAiNarrative !== false }));
+
+      // ── Tab 3: Dung lượng lưu trữ thời gian thực ──
+      case 'storage_overview':
+        return ok(res, await getAdminStorageOverview({ db, forceReconcile: Boolean(userData?.forceReconcile), profile: authCtx.profile }));
+      case 'storage_save_config':
+        return ok(res, await saveAdminStorageConfig({ db, profile: authCtx.profile, config: userData }));
+      case 'storage_clean_orphans':
+        return ok(res, await cleanAdminOrphanFiles({ db, profile: authCtx.profile, keys: userData?.keys }));
+
+      // ── Tab 4: Nhật ký hệ thống ──
+      case 'audit_logs':
+        return ok(res, await listAdminAuditLogs({ db, params: userData }));
+
+      default:
+        return err(res, 400, `Hành động không hợp lệ: ${action}`);
     }
   } catch (e) {
     console.error('[AdminAPI]', action, e.message);

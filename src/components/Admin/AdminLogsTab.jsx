@@ -40,6 +40,7 @@ const ACTION_BADGE_MAP = {
   ai_analyze: { label: 'AI phân tích văn bản', cls: 'bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' },
   storage_config_update: { label: 'Cấu hình dung lượng', cls: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300' },
   storage_clean_orphans: { label: 'Dọn tệp mồ côi', cls: 'bg-orange-50 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300' },
+  storage_delete_files: { label: 'Giải phóng / Xóa tệp', cls: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300' },
   admin_create_user: { label: 'Tạo tài khoản', cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' },
   admin_update_user: { label: 'Cập nhật tài khoản', cls: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' },
   admin_toggle_lock: { label: 'Khóa / Mở khóa TK', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' },

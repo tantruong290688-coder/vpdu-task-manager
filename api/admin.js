@@ -13,6 +13,9 @@ import {
   getAdminStorageOverview,
   saveAdminStorageConfig,
   cleanAdminOrphanFiles,
+  listAdminStorageFiles,
+  getAdminStorageFileSignedUrl,
+  deleteAdminStorageFiles,
 } from '../server/admin/storageManager.js';
 import {
   runAdminAiDataAudit,
@@ -295,9 +298,21 @@ export default async function handler(req, res) {
       case 'storage_overview':
         return ok(res, await getAdminStorageOverview({ db, forceReconcile: Boolean(userData?.forceReconcile), profile: authCtx.profile }));
       case 'storage_save_config':
-        return ok(res, await saveAdminStorageConfig({ db, profile: authCtx.profile, config: userData }));
+        return ok(res, await saveAdminStorageConfig({ db, profile: authCtx.profile, config: userData?.config || userData }));
       case 'storage_clean_orphans':
         return ok(res, await cleanAdminOrphanFiles({ db, profile: authCtx.profile, keys: userData?.keys }));
+      case 'storage_list_files':
+        return ok(res, await listAdminStorageFiles({ db, params: userData }));
+      case 'storage_preview_file':
+        return ok(res, await getAdminStorageFileSignedUrl({ bucket: userData?.bucket, key: userData?.key }));
+      case 'storage_delete_files':
+        return ok(res, await deleteAdminStorageFiles({
+          db,
+          profile: authCtx.profile,
+          items: userData?.items,
+          reason: userData?.reason,
+          confirmPhrase: userData?.confirmPhrase,
+        }));
 
       // ── Tab 4: Nhật ký hệ thống ──
       case 'audit_logs':

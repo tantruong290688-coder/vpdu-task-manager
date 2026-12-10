@@ -37,9 +37,11 @@ import {
   Save,
   Clock,
   Info,
+  ExternalLink,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { callAdminGovernanceApi, formatBytes } from '../../services/adminGovernanceService';
+import AdminStorageFileManager, { StorageDeleteConfirmModal } from './AdminStorageFileManager';
 
 const PIE_COLORS = ['#dc2626', '#2563eb', '#059669', '#7c3aed', '#f59e0b', '#64748b'];
 
@@ -95,6 +97,9 @@ export default function AdminStorageTab() {
   const [historyRange, setHistoryRange] = useState(30); // 7 | 14 | 30
   const [selectedOrphans, setSelectedOrphans] = useState([]);
   const [cleaningOrphans, setCleaningOrphans] = useState(false);
+  const [quickDeleteTargets, setQuickDeleteTargets] = useState([]);
+  const [openingTopKey, setOpeningTopKey] = useState(null);
+  const [fileManagerRefresh, setFileManagerRefresh] = useState(0);
 
   // Cấu hình hạn mức & ngưỡng cảnh báo
   const [showConfig, setShowConfig] = useState(false);
@@ -194,8 +199,16 @@ export default function AdminStorageTab() {
 
     setSavingConfig(true);
     try {
+      const parsedGb = configForm.quota_gb.trim() === '' ? null : Number(configForm.quota_gb);
+      if (parsedGb != null && parsedGb > 100000) {
+        toast.error(
+          `Giá trị ${parsedGb} GB quá lớn (hơn 100 TB). Bạn đang nhập theo đơn vị GB (ví dụ: nhập 10 cho 10 GB, KHÔNG nhập số bytes).`
+        );
+        setSavingConfig(false);
+        return;
+      }
       const res = await callAdminGovernanceApi('storage_save_config', {
-        quota_gb: configForm.quota_gb.trim() === '' ? null : Number(configForm.quota_gb),
+        quota_gb: parsedGb,
         quota_label: configForm.quota_label.trim(),
         warn_watch_pct: watch,
         warn_high_pct: high,
@@ -229,6 +242,7 @@ export default function AdminStorageTab() {
         setData(res.overview);
         syncConfigForm(res.overview);
       }
+      setFileManagerRefresh((n) => n + 1);
       setSelectedOrphans([]);
       toast.success(
         `Đã dọn dẹp ${res.deleted?.length || 0} tệp không còn liên kết` +
@@ -243,6 +257,31 @@ export default function AdminStorageTab() {
 
   const toggleOrphanKey = (key) => {
     setSelectedOrphans((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const handleOpenTopFile = async (f) => {
+    if (!f?.bucket || f.bucket === 'database-ref' || !f?.key) {
+      toast.error('Tệp này không nằm trực tiếp trên kho R2/MinIO.');
+      return;
+    }
+    const id = `${f.bucket}:${f.key}`;
+    setOpeningTopKey(id);
+    try {
+      const res = await callAdminGovernanceApi('storage_preview_file', {
+        bucket: f.bucket,
+        key: f.key,
+      });
+      if (res.url) window.open(res.url, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      toast.error('Không thể mở tệp: ' + err.message);
+    } finally {
+      setOpeningTopKey(null);
+    }
+  };
+
+  const scrollToCleanupManager = () => {
+    const el = document.getElementById('storage-file-cleanup-manager');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const pieData = useMemo(() => {
@@ -331,6 +370,12 @@ export default function AdminStorageTab() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            onClick={scrollToCleanupManager}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[13px] font-bold shadow-sm transition-colors"
+          >
+            <Trash2 size={16} /> Giải phóng dung lượng
+          </button>
+          <button
             onClick={() => setShowConfig((v) => !v)}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13px] font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
           >
@@ -367,17 +412,58 @@ export default function AdminStorageTab() {
           <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
             <div>
               <label className="block text-[12px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                Hạn mức thực tế (GB)
+                Hạn mức thực tế (Đơn vị: GB)
               </label>
               <input
                 type="number"
                 step="0.1"
                 min="0"
-                placeholder="Để trống nếu chưa xác định"
+                placeholder="VD: 10 (cho 10 GB)"
                 value={configForm.quota_gb}
                 onChange={(e) => setConfigForm((f) => ({ ...f, quota_gb: e.target.value }))}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[13px]"
               />
+              <div className="flex flex-wrap gap-1 mt-1.5">
+                {[
+                  { gb: '10', label: '10 GB (R2 Free)' },
+                  { gb: '50', label: '50 GB' },
+                  { gb: '100', label: '100 GB' },
+                  { gb: '', label: 'Bỏ hạn mức' },
+                ].map((p) => (
+                  <button
+                    type="button"
+                    key={p.label}
+                    onClick={() =>
+                      setConfigForm((f) => ({
+                        ...f,
+                        quota_gb: p.gb,
+                        quota_label: p.gb ? `${p.label} (Cloudflare R2)` : '',
+                      }))
+                    }
+                    className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-blue-50 hover:text-blue-600 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              {Number(configForm.quota_gb) > 100000 && (
+                <p className="text-[11px] text-red-600 font-semibold mt-1">
+                  Có vẻ bạn đang nhập số byte!{' '}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfigForm((f) => ({
+                        ...f,
+                        quota_gb: String(Number((Number(f.quota_gb) / (1024 * 1024 * 1024)).toFixed(2))),
+                        quota_label: 'Cloudflare R2',
+                      }))
+                    }
+                    className="underline font-bold"
+                  >
+                    Chuyển sang GB ngay
+                  </button>
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-[12px] font-bold text-slate-600 dark:text-slate-300 mb-1">
@@ -722,6 +808,19 @@ export default function AdminStorageTab() {
         )}
       </div>
 
+      {/* Trình quản lý & Giải phóng dung lượng — Duyệt & Xóa tệp tùy ý của Admin */}
+      <AdminStorageFileManager
+        refreshSignal={fileManagerRefresh}
+        onFilesDeleted={(nextOverview) => {
+          if (nextOverview) {
+            setData(nextOverview);
+            syncConfigForm(nextOverview);
+          } else {
+            loadOverview({ forceReconcile: true, silent: true });
+          }
+        }}
+      />
+
       {/* Top 20 tệp có dung lượng lớn nhất */}
       <div className="bg-white dark:bg-[#111827] rounded-[24px] border border-slate-100 dark:border-slate-800 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
@@ -742,42 +841,87 @@ export default function AdminStorageTab() {
                 <th className="px-5 py-3">Định dạng</th>
                 <th className="px-5 py-3 text-right">Dung lượng</th>
                 <th className="px-5 py-3">Cập nhật</th>
+                <th className="px-5 py-3 text-center">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
               {(data?.topLargestFiles || []).length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
                     Chưa có tệp nào trong kho lưu trữ.
                   </td>
                 </tr>
               ) : (
-                (data?.topLargestFiles || []).map((f, idx) => (
-                  <tr key={`${f.bucket}-${f.key}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                    <td className="px-5 py-3 font-bold text-slate-400">{idx + 1}</td>
-                    <td className="px-5 py-3">
-                      <p className="font-bold text-slate-800 dark:text-slate-100 truncate max-w-md" title={f.name}>
-                        {f.name}
-                      </p>
-                      {f.docCode && <span className="text-[11px] text-blue-600 font-semibold">{f.docCode}</span>}
-                    </td>
-                    <td className="px-5 py-3">
-                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        {f.category}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3 font-bold text-slate-600 dark:text-slate-300">{f.format}</td>
-                    <td className="px-5 py-3 text-right font-extrabold text-slate-800 dark:text-white">
-                      {formatBytes(f.size)}
-                    </td>
-                    <td className="px-5 py-3 text-[12px] text-slate-500">{formatDateTime(f.lastModified)}</td>
-                  </tr>
-                ))
+                (data?.topLargestFiles || []).map((f, idx) => {
+                  const canDeleteDirect = Boolean(f.bucket && f.bucket !== 'database-ref' && f.key);
+                  const rowId = `${f.bucket}:${f.key}`;
+                  return (
+                    <tr key={`${f.bucket}-${f.key}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="px-5 py-3 font-bold text-slate-400">{idx + 1}</td>
+                      <td className="px-5 py-3">
+                        <p className="font-bold text-slate-800 dark:text-slate-100 truncate max-w-md" title={f.name}>
+                          {f.name}
+                        </p>
+                        {f.docCode && <span className="text-[11px] text-blue-600 font-semibold">{f.docCode}</span>}
+                      </td>
+                      <td className="px-5 py-3">
+                        <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          {f.category}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 font-bold text-slate-600 dark:text-slate-300">{f.format}</td>
+                      <td className="px-5 py-3 text-right font-extrabold text-slate-800 dark:text-white">
+                        {formatBytes(f.size)}
+                      </td>
+                      <td className="px-5 py-3 text-[12px] text-slate-500">{formatDateTime(f.lastModified)}</td>
+                      <td className="px-5 py-3">
+                        {canDeleteDirect ? (
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => handleOpenTopFile(f)}
+                              disabled={openingTopKey === rowId}
+                              title="Mở / Tải tệp"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
+                            >
+                              {openingTopKey === rowId ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
+                            </button>
+                            <button
+                              onClick={() => setQuickDeleteTargets([f])}
+                              title="Xóa tệp để giải phóng dung lượng"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="block text-center text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Modal xác nhận xóa nhanh từ Top 20 */}
+      <StorageDeleteConfirmModal
+        key={quickDeleteTargets.map((t) => `${t.bucket}:${t.key}`).join('|')}
+        targets={quickDeleteTargets}
+        onClose={() => setQuickDeleteTargets([])}
+        onCompleted={(res) => {
+          setQuickDeleteTargets([]);
+          setFileManagerRefresh((n) => n + 1);
+          if (res?.overview) {
+            setData(res.overview);
+            syncConfigForm(res.overview);
+          } else {
+            loadOverview({ forceReconcile: true, silent: true });
+          }
+        }}
+      />
 
       {/* Hai bảng: Tệp trùng lặp SHA-256 & Tệp không còn liên kết (Orphan) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

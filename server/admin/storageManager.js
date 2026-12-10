@@ -627,7 +627,9 @@ export async function saveAdminStorageConfig({ db, profile, config }) {
   const nextVal = {
     ...(beforeRow?.value || {}),
     quota_bytes: quotaBytes,
-    quota_label: config.quota_label || (quotaGb ? `${quotaGb} GB (Gói quản trị khai báo)` : ''),
+    quota_label: quotaBytes
+      ? (config.quota_label || `${quotaGb} GB (Gói quản trị khai báo)`)
+      : '',
     warn_watch_pct: Math.min(90, Math.max(10, Number(config.warn_watch_pct || 70))),
     warn_high_pct: Math.min(95, Math.max(20, Number(config.warn_high_pct || 85))),
     warn_critical_pct: Math.min(99, Math.max(30, Number(config.warn_critical_pct || 95))),
@@ -724,4 +726,379 @@ export async function cleanAdminOrphanFiles({ db, profile, keys = [] }) {
 
   const overview = await reconcileStorageMetrics({ db, profile });
   return { deleted, skipped, failed, overview };
+}
+
+/**
+ * Quét và lập chỉ mục đầy đủ tất cả tệp vật lý hiện có trên kho lưu trữ R2/MinIO
+ * phục vụ chức năng duyệt, lọc và giải phóng dung lượng tùy ý của quản trị viên.
+ */
+export async function listAdminStorageFiles({ db, params = {} }) {
+  const { chatBucket, avatarBucket } = getStorageBuckets();
+  const [r2Chat, r2Avatars, docsRes, evsRes, tasksRes, calAttRes] = await Promise.all([
+    listBucketObjectsSafe(chatBucket),
+    listBucketObjectsSafe(avatarBucket),
+    db
+      .from('directive_documents')
+      .select('id, doc_code, title, category, doc_role, file_name, mime_type, storage_path, storage_url, is_deleted, storage_status, created_at'),
+    db
+      .from('directive_evidences')
+      .select('id, directive_task_id, title, file_name, mime_type, storage_path, storage_url, created_at'),
+    db.from('tasks').select('id, code, title, attachments'),
+    db.from('calendar_event_attachments').select('id, file_name, file_path, mime_type'),
+  ]);
+
+  const docByPath = new Map();
+  for (const d of docsRes.data || []) {
+    const k = d.storage_path || extractRelativeKeyFromUrl(d.storage_url);
+    if (k) docByPath.set(k, d);
+  }
+
+  const evByPath = new Map();
+  for (const ev of evsRes.data || []) {
+    const k = ev.storage_path || extractRelativeKeyFromUrl(ev.storage_url);
+    if (k && !docByPath.has(k)) evByPath.set(k, ev);
+  }
+
+  const taskByPath = new Map();
+  for (const t of tasksRes.data || []) {
+    for (const a of Array.isArray(t.attachments) ? t.attachments : []) {
+      const k = extractRelativeKeyFromUrl(a.url);
+      if (k) taskByPath.set(k, { taskId: t.id, taskCode: t.code, taskTitle: t.title, name: a.name, type: a.type });
+    }
+  }
+
+  const calByPath = new Map();
+  for (const ca of calAttRes.data || []) {
+    if (ca.file_path) calByPath.set(ca.file_path, ca);
+  }
+
+  const allFiles = [];
+
+  for (const obj of r2Chat.objects) {
+    const baseName = obj.key.split('/').pop() || obj.key;
+    if (docByPath.has(obj.key)) {
+      const d = docByPath.get(obj.key);
+      const isReportOrEv =
+        d.category === 'bao_cao_ket_qua_minh_chung' ||
+        d.doc_role === 'result_report' ||
+        d.doc_role === 'evidence';
+      const category = d.is_deleted || d.storage_status === 'trashed'
+        ? 'Thùng rác'
+        : isReportOrEv
+        ? 'Báo cáo, minh chứng'
+        : 'Văn bản chỉ đạo';
+      allFiles.push({
+        bucket: obj.bucket,
+        key: obj.key,
+        name: d.file_name || d.title || baseName,
+        size: obj.size,
+        category,
+        format: detectFileFormat(d.file_name || baseName, d.mime_type),
+        lastModified: obj.lastModified || d.created_at,
+        isLinked: true,
+        documentId: d.id,
+        docCode: d.doc_code || null,
+        linkLabel: d.doc_code ? `Văn bản ${d.doc_code}` : `Văn bản: ${d.title || baseName}`,
+      });
+    } else if (evByPath.has(obj.key)) {
+      const ev = evByPath.get(obj.key);
+      allFiles.push({
+        bucket: obj.bucket,
+        key: obj.key,
+        name: ev.file_name || ev.title || baseName,
+        size: obj.size,
+        category: 'Báo cáo, minh chứng',
+        format: detectFileFormat(ev.file_name || baseName, ev.mime_type),
+        lastModified: obj.lastModified || ev.created_at,
+        isLinked: true,
+        evidenceId: ev.id,
+        linkLabel: `Minh chứng: ${ev.title || baseName}`,
+      });
+    } else if (taskByPath.has(obj.key)) {
+      const tk = taskByPath.get(obj.key);
+      allFiles.push({
+        bucket: obj.bucket,
+        key: obj.key,
+        name: tk.name || baseName,
+        size: obj.size,
+        category: 'Tệp đính kèm nhiệm vụ',
+        format: detectFileFormat(tk.name || baseName, tk.type),
+        lastModified: obj.lastModified,
+        isLinked: true,
+        taskId: tk.taskId,
+        taskCode: tk.taskCode || null,
+        linkLabel: tk.taskCode ? `Nhiệm vụ ${tk.taskCode}` : `Nhiệm vụ: ${tk.taskTitle || ''}`,
+      });
+    } else if (calByPath.has(obj.key)) {
+      const ca = calByPath.get(obj.key);
+      allFiles.push({
+        bucket: obj.bucket,
+        key: obj.key,
+        name: ca.file_name || baseName,
+        size: obj.size,
+        category: 'Tệp đính kèm nhiệm vụ',
+        format: detectFileFormat(ca.file_name || baseName, ca.mime_type),
+        lastModified: obj.lastModified,
+        isLinked: true,
+        calendarAttachmentId: ca.id,
+        linkLabel: 'Tệp đính kèm lịch công tác',
+      });
+    } else if (obj.key.startsWith('directive-docs/') || obj.key.startsWith('room_tasks/')) {
+      allFiles.push({
+        bucket: obj.bucket,
+        key: obj.key,
+        name: baseName,
+        size: obj.size,
+        category: 'Tệp không còn liên kết',
+        format: detectFileFormat(baseName, ''),
+        lastModified: obj.lastModified,
+        isLinked: false,
+        linkLabel: 'Không còn liên kết dữ liệu',
+      });
+    } else {
+      allFiles.push({
+        bucket: obj.bucket,
+        key: obj.key,
+        name: baseName,
+        size: obj.size,
+        category: 'Tệp đính kèm tin nhắn',
+        format: detectFileFormat(baseName, ''),
+        lastModified: obj.lastModified,
+        isLinked: false,
+        linkLabel: 'Tệp đính kèm trao đổi / tin nhắn',
+      });
+    }
+  }
+
+  for (const av of r2Avatars.objects) {
+    const baseName = av.key.split('/').pop() || av.key;
+    allFiles.push({
+      bucket: av.bucket,
+      key: av.key,
+      name: baseName,
+      size: av.size,
+      category: 'Ảnh đại diện',
+      format: detectFileFormat(baseName, ''),
+      lastModified: av.lastModified,
+      isLinked: true,
+      linkLabel: 'Ảnh đại diện người dùng',
+    });
+  }
+
+  // Lọc theo từ khóa, nhóm dữ liệu, định dạng
+  let filtered = allFiles;
+  if (params.keyword?.trim()) {
+    const kw = params.keyword.trim().toLowerCase();
+    filtered = filtered.filter((f) =>
+      [f.name, f.key, f.docCode, f.taskCode, f.linkLabel, f.category]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(kw))
+    );
+  }
+  if (params.category) {
+    filtered = filtered.filter((f) => f.category === params.category);
+  }
+  if (params.format) {
+    filtered = filtered.filter((f) => f.format === params.format);
+  }
+
+  // Sắp xếp
+  const sortBy = params.sortBy || 'size_desc';
+  filtered.sort((a, b) => {
+    if (sortBy === 'size_asc') return a.size - b.size;
+    if (sortBy === 'date_desc') return new Date(b.lastModified || 0).getTime() - new Date(a.lastModified || 0).getTime();
+    if (sortBy === 'date_asc') return new Date(a.lastModified || 0).getTime() - new Date(b.lastModified || 0).getTime();
+    if (sortBy === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+    return b.size - a.size; // default size_desc
+  });
+
+  const totalSize = filtered.reduce((s, f) => s + Number(f.size || 0), 0);
+  const pageSize = [10, 20, 50, 100].includes(Number(params.pageSize)) ? Number(params.pageSize) : 20;
+  const page = Math.max(1, Number(params.page || 1));
+  const total = filtered.length;
+  const items = filtered.slice((page - 1) * pageSize, page * pageSize);
+
+  return {
+    items,
+    totalSize,
+    r2Ok: r2Chat.ok,
+    r2Error: r2Chat.error || null,
+    pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+  };
+}
+
+/**
+ * Tạo đường dẫn ký tạm (15 phút) cho quản trị viên xem/tải tệp trước khi quyết định xóa
+ */
+export async function getAdminStorageFileSignedUrl({ bucket, key }) {
+  const { chatBucket, avatarBucket } = getStorageBuckets();
+  const allowedBuckets = new Set([chatBucket, avatarBucket]);
+  if (!bucket || !allowedBuckets.has(bucket)) {
+    throw new Error('Bucket lưu trữ không hợp lệ.');
+  }
+  if (!key || typeof key !== 'string' || key.includes('..')) {
+    throw new Error('Đường dẫn tệp không hợp lệ.');
+  }
+  const url = await generateAdminPresignedDownloadUrl(bucket, key, 900);
+  return { url, expiresIn: 900 };
+}
+
+/**
+ * Giải phóng dung lượng: Xóa các tệp vật lý tùy ý do Quản trị viên lựa chọn trên R2/MinIO.
+ * - Bắt buộc xác nhận cụm từ "XOA TEP" (hoặc "XOA VINH VIEN") và ghi rõ lý do.
+ * - KHÔNG xóa dây chuyền nhiệm vụ, báo cáo, minh chứng hay lịch sử hệ thống (chỉ gỡ tham chiếu tệp vật lý).
+ * - Ghi nhật ký bất biến và đối soát lại dung lượng ngay sau khi xóa.
+ */
+export async function deleteAdminStorageFiles({
+  db,
+  profile,
+  items = [],
+  reason = '',
+  confirmPhrase = '',
+}) {
+  const phrase = String(confirmPhrase || '').trim().toUpperCase();
+  if (phrase !== 'XOA TEP' && phrase !== 'XOA VINH VIEN') {
+    throw new Error('Xác nhận không hợp lệ: vui lòng nhập chính xác cụm từ "XOA TEP".');
+  }
+  if (!String(reason || '').trim()) {
+    throw new Error('Bắt buộc nhập lý do giải phóng dung lượng / xóa tệp để lưu nhật ký kiểm toán.');
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('Vui lòng chọn ít nhất 01 tệp cần xóa để giải phóng dung lượng.');
+  }
+
+  const { chatBucket, avatarBucket } = getStorageBuckets();
+  const allowedBuckets = new Set([chatBucket, avatarBucket]);
+
+  const deleted = [];
+  const failed = [];
+  let reclaimedBytes = 0;
+
+  for (const raw of items.slice(0, 100)) {
+    const bucket = raw?.bucket || chatBucket;
+    const key = raw?.key;
+    if (!allowedBuckets.has(bucket) || !key || typeof key !== 'string' || key.includes('..')) {
+      failed.push({ key: key || '(trống)', error: 'Bucket hoặc đường dẫn tệp không hợp lệ.' });
+      continue;
+    }
+
+    try {
+      // 1. Xóa tệp vật lý trên Cloudflare R2 / MinIO
+      await deleteAdminStorageObject(bucket, key);
+
+      // 2. Gỡ tham chiếu tệp vật lý an toàn trong CSDL (KHÔNG xóa dây chuyền nghiệp vụ)
+      const detached = [];
+      if (raw.documentId) {
+        await db
+          .from('directive_documents')
+          .update({
+            storage_path: null,
+            storage_url: null,
+            file_size: 0,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', raw.documentId);
+        detached.push(`directive_documents:${raw.documentId}`);
+      } else {
+        // Trường hợp admin xóa từ danh sách chưa truyền documentId -> kiểm tra theo storage_path
+        const { data: matchedDocs } = await db
+          .from('directive_documents')
+          .select('id')
+          .eq('storage_path', key);
+        for (const md of matchedDocs || []) {
+          await db
+            .from('directive_documents')
+            .update({
+              storage_path: null,
+              storage_url: null,
+              file_size: 0,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', md.id);
+          detached.push(`directive_documents:${md.id}`);
+        }
+      }
+
+      if (raw.evidenceId) {
+        await db
+          .from('directive_evidences')
+          .update({ storage_path: null, storage_url: null, file_size: 0 })
+          .eq('id', raw.evidenceId);
+        detached.push(`directive_evidences:${raw.evidenceId}`);
+      } else {
+        const { data: matchedEvs } = await db
+          .from('directive_evidences')
+          .select('id')
+          .eq('storage_path', key);
+        for (const me of matchedEvs || []) {
+          await db
+            .from('directive_evidences')
+            .update({ storage_path: null, storage_url: null, file_size: 0 })
+            .eq('id', me.id);
+          detached.push(`directive_evidences:${me.id}`);
+        }
+      }
+
+      if (raw.taskId) {
+        const { data: tk } = await db.from('tasks').select('id, attachments').eq('id', raw.taskId).maybeSingle();
+        if (tk && Array.isArray(tk.attachments)) {
+          const nextAtts = tk.attachments.filter((a) => extractRelativeKeyFromUrl(a.url) !== key);
+          if (nextAtts.length !== tk.attachments.length) {
+            await db.from('tasks').update({ attachments: nextAtts }).eq('id', tk.id);
+            detached.push(`tasks:${tk.id}`);
+          }
+        }
+      }
+
+      if (raw.calendarAttachmentId) {
+        await db.from('calendar_event_attachments').delete().eq('id', raw.calendarAttachmentId);
+        detached.push(`calendar_event_attachments:${raw.calendarAttachmentId}`);
+      } else {
+        const { data: matchedCal } = await db
+          .from('calendar_event_attachments')
+          .select('id')
+          .eq('file_path', key);
+        for (const mc of matchedCal || []) {
+          await db.from('calendar_event_attachments').delete().eq('id', mc.id);
+          detached.push(`calendar_event_attachments:${mc.id}`);
+        }
+      }
+
+      const sz = Number(raw.size || 0);
+      reclaimedBytes += sz;
+      deleted.push({
+        bucket,
+        key,
+        name: raw.name || key.split('/').pop(),
+        size: sz,
+        category: raw.category || 'Khác',
+        detached,
+      });
+    } catch (err) {
+      failed.push({ key, name: raw?.name || key, error: err.message });
+    }
+  }
+
+  if (deleted.length > 0) {
+    await db.from('directive_audit_logs').insert({
+      actor_id: profile.id,
+      actor_name: profile.full_name || profile.email,
+      actor_role: profile.role,
+      action_type: 'storage_delete_files',
+      target_type: 'storage',
+      target_label: `${deleted.length} tệp vật lý`,
+      summary: `Giải phóng dung lượng: đã xóa ${deleted.length} tệp tùy chọn (${reclaimedBytes} bytes). Lý do: ${reason.trim()}`,
+      before_data: { requestedCount: items.length, files: deleted },
+      after_data: {
+        deletedCount: deleted.length,
+        failedCount: failed.length,
+        reclaimedBytes,
+        reason: reason.trim(),
+        failed,
+      },
+    });
+  }
+
+  const overview = await reconcileStorageMetrics({ db, profile });
+  return { deleted, failed, reclaimedBytes, overview };
 }

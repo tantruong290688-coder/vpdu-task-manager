@@ -34,56 +34,87 @@ const resolveMimeType = (file) => {
 };
 
 /**
- * Upload file đính kèm cho sự kiện — luồng presigned URL (PUT thẳng lên R2).
- * Bỏ qua trần ~4.5MB của Vercel Serverless Function, hỗ trợ tối đa 5MB.
- * Gồm 3 bước: xin link (presign) → PUT lên R2 → xác nhận (confirm) ghi DB.
+ * Upload file đính kèm cho sự kiện — luồng kết hợp tối ưu:
+ * 1. Thử presigned URL (PUT thẳng lên Cloudflare R2) để tối ưu tốc độ và hỗ trợ trọn vẹn 5MB.
+ * 2. Tự động fallback sang API serverless proxy (POST ?action=upload) nếu gặp lỗi mạng hoặc chặn CORS.
+ * Đảm bảo tính an toàn dữ liệu, chống mất file đính kèm khi lưu lịch công tác.
  */
 export const uploadCalendarAttachment = async (eventId, file) => {
   try {
     const headers = await getAuthHeaders();
     const mimeType = resolveMimeType(file);
 
-    // 1. Xin presigned URL
-    const presignRes = await fetch(`${API_BASE}?action=presign-upload&eventId=${eventId}`, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fileName: file.name, fileSize: file.size, mimeType })
-    });
-    const presignText = await presignRes.text();
-    if (!presignRes.ok) {
-      let e = {};
-      try { e = JSON.parse(presignText); } catch (_) {}
-      throw new Error(e.error || `Lấy link tải thất bại (${presignRes.status})`);
-    }
-    const { uploadUrl, objectKey } = JSON.parse(presignText);
+    try {
+      // 1. Xin presigned URL
+      const presignRes = await fetch(`${API_BASE}?action=presign-upload&eventId=${eventId}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: file.name, fileSize: file.size, mimeType })
+      });
+      const presignText = await presignRes.text();
+      if (!presignRes.ok) {
+        let e = {};
+        try { e = JSON.parse(presignText); } catch (_) {}
+        throw new Error(e.error || `Lấy link tải thất bại (${presignRes.status})`);
+      }
+      const { uploadUrl, objectKey } = JSON.parse(presignText);
 
-    // 2. PUT thẳng file lên R2. Content-Type phải khớp lúc ký để chữ ký hợp lệ.
-    const putRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': mimeType },
-      body: file
-    });
-    if (!putRes.ok) {
-      throw new Error(`Tải tệp lên R2 thất bại (${putRes.status})`);
-    }
+      // 2. PUT thẳng file lên R2. Content-Type phải khớp lúc ký để chữ ký hợp lệ.
+      const putRes = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': mimeType },
+        body: file
+      });
+      if (!putRes.ok) {
+        throw new Error(`Tải tệp lên R2 thất bại (${putRes.status})`);
+      }
 
-    // 3. Xác nhận để server kiểm tra & ghi metadata vào DB
-    const confirmRes = await fetch(`${API_BASE}?action=confirm-upload&eventId=${eventId}`, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ objectKey, fileName: file.name, fileSize: file.size, mimeType })
-    });
-    const confirmText = await confirmRes.text();
-    if (!confirmRes.ok) {
-      let e = {};
-      try { e = JSON.parse(confirmText); } catch (_) {}
-      throw new Error(e.error || `Xác nhận tải lên thất bại (${confirmRes.status})`);
+      // 3. Xác nhận để server kiểm tra & ghi metadata vào DB
+      const confirmRes = await fetch(`${API_BASE}?action=confirm-upload&eventId=${eventId}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ objectKey, fileName: file.name, fileSize: file.size, mimeType })
+      });
+      const confirmText = await confirmRes.text();
+      if (!confirmRes.ok) {
+        let e = {};
+        try { e = JSON.parse(confirmText); } catch (_) {}
+        throw new Error(e.error || `Xác nhận tải lên thất bại (${confirmRes.status})`);
+      }
+      const result = JSON.parse(confirmText);
+      return result.attachment;
+    } catch (directError) {
+      console.warn('[CalendarAttachmentService] Direct R2 upload failed, fallback to server upload:', directError);
+
+      // Fallback: upload an toàn qua máy chủ backend API (?action=upload)
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const fallbackRes = await fetch(`${API_BASE}?action=upload&eventId=${eventId}`, {
+        method: 'POST',
+        headers, // contains Authorization
+        body: formData
+      });
+
+      const fallbackText = await fallbackRes.text();
+      if (!fallbackRes.ok) {
+        let fallbackErr = {};
+        try { fallbackErr = JSON.parse(fallbackText); } catch (_) {}
+        throw new Error(fallbackErr.error || `Tải tệp lên máy chủ thất bại (${fallbackRes.status})`);
+      }
+
+      const fallbackResult = JSON.parse(fallbackText);
+      if (!fallbackResult.success) {
+        throw new Error(fallbackResult.error || 'Lỗi khi tải lên tệp đính kèm');
+      }
+      return fallbackResult.attachment;
     }
-    const result = JSON.parse(confirmText);
-    return result.attachment;
   } catch (error) {
     console.error('[CalendarAttachmentService] upload error:', error);
-    throw error;
+    const msg = error?.message === 'Failed to fetch'
+      ? 'Không thể kết nối tải tệp đính kèm. Vui lòng kiểm tra lại mạng.'
+      : (error?.message || 'Lỗi khi tải lên tệp đính kèm');
+    throw new Error(msg);
   }
 };
 

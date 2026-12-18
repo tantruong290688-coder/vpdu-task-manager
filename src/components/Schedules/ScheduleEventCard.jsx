@@ -2,7 +2,13 @@ import React from 'react';
 import { User, MapPin, CheckSquare, Plus, Paperclip } from 'lucide-react';
 
 export default function ScheduleEventCard({ item, onClick, onAddTask }) {
-  const isHoliday = item.type === 'holiday' || (item.content || '').toLowerCase().includes('nghỉ');
+  // Chỉ coi là "ngày nghỉ" khi type = holiday, hoặc nội dung BẮT ĐẦU bằng "Nghỉ"
+  // và không có giờ / chủ trì / địa điểm (tránh nhầm "cán bộ nghỉ hưu"...)
+  const contentLower = (item.content || '').toLowerCase().trim();
+  const hasMeta = Boolean(item.host || item.location ||
+    (item.time && !['sáng', 'chiều', 'cả ngày'].includes(item.time.toLowerCase().trim())));
+  const isHoliday = item.type === 'holiday' ||
+    (!hasMeta && /^nghỉ(\s|$|[,.:;-])/.test(contentLower) && contentLower.length <= 60);
   
   if (isHoliday) {
     return (

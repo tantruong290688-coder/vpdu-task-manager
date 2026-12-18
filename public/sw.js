@@ -70,10 +70,11 @@ self.addEventListener('fetch', (event) => {
         
         // Nếu là trang điều hướng (navigation), trả về index.html để React Router xử lý
         if (event.request.mode === 'navigate') {
-          return caches.match('/');
+          const fallback = await caches.match('/');
+          if (fallback) return fallback;
         }
         
-        return fetch(event.request);
+        return new Response('Network error', { status: 503, statusText: 'Service Unavailable' });
       })
   );
 });

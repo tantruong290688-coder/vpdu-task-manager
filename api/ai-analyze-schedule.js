@@ -1,5 +1,5 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createClient } from '@supabase/supabase-js';
+import { getGeminiApiKey, runGemini, toFilePart } from '../server/ai/geminiModels.js';
 
 /* global process */
 
@@ -42,9 +42,8 @@ export default async function handler(req, res) {
   rateLimit.set(user.id, recentHits);
 
   const { rawText, fileData, mimeType, currentWeek, currentYear, userRole } = req.body;
-  const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
 
-  if (!apiKey) {
+  if (!getGeminiApiKey()) {
     return res.status(500).json({ error: 'Gemini API Key is not configured.' });
   }
 
@@ -58,31 +57,6 @@ export default async function handler(req, res) {
   }
   if (fileData && fileData.length > 10 * 1024 * 1024) { // Max ~7.5MB base64
     return res.status(400).json({ error: 'Kích thước tệp đính kèm vượt mức cho phép phân tích.' });
-  }
-
-  // Danh sách models chuẩn hóa để dự phòng (ưu tiên gemini-3.5-flash cho tác vụ bóc tách lịch phức tạp)
-  const candidateModels = [
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash"
-  ];
-
-  let filePart = null;
-  if (fileData) {
-    try {
-      const base64Data = fileData.includes(';base64,') 
-        ? fileData.split(';base64,')[1] 
-        : fileData;
-      
-      filePart = {
-        inlineData: {
-          data: base64Data,
-          mimeType: mimeType || 'application/pdf'
-        }
-      };
-    } catch (e) {
-      console.error('Lỗi giải mã fileData cho lịch:', e);
-    }
   }
 
   const systemPrompt = `Bạn là trợ lý AI chuyên phân tích lịch công tác cho Văn phòng Đảng ủy cấp xã.
@@ -133,59 +107,25 @@ CẤU TRÚC JSON BẮT BUỘC (Trả về MẢNG các object, không kèm Markdo
 ]
 CHỈ TRẢ VỀ JSON, KHÔNG CÓ BẤT KỲ VĂN BẢN NÀO KHÁC.`;
 
-  let lastError = null;
-
-  for (const modelName of candidateModels) {
-    try {
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ 
-        model: modelName,
-        generationConfig: {
-          responseMimeType: "application/json",
-        }
-      });
-
-      const parts = [];
-      parts.push({ text: systemPrompt });
-      if (rawText) {
-        parts.push({ text: "\n\n=== VĂN BẢN CẦN PHÂN TÍCH ===\n" + rawText });
-      }
-      if (filePart) {
-        parts.push(filePart);
-        parts.push({ text: "\n\nHãy đọc kỹ tệp đính kèm và trích xuất lịch họp sang danh sách đối tượng JSON theo hướng dẫn hệ thống." });
-      }
-
-      const result = await model.generateContent({
-        contents: [
-          { role: 'user', parts: parts }
-        ]
-      });
-
-      const responseText = result.response.text();
-      // Chắc chắn trả về mảng JSON
-      const parsedJSON = JSON.parse(responseText);
-
-      return res.status(200).json({ 
-        success: true, 
-        data: parsedJSON, 
-        model: modelName 
-      });
-
-    } catch (error) {
-      console.error(`[AI-Parse] Attempt with ${modelName} failed:`, error.message);
-      lastError = error;
-      
-      // Chỉ dừng fallback khi lỗi là sai API Key hoặc bị cấm quyền (401, 403).
-      // Tiếp tục thử model dự phòng nếu gặp 429 (hết quota), 503 (quá tải), 500 hoặc 404.
-      if (error.status === 401 || error.status === 403) {
-        break; // Lỗi 401/403 không cần thử model khác
-      }
-    }
+  try {
+    const { data, model } = await runGemini({
+      parts: [
+        { text: systemPrompt },
+        rawText ? { text: "\n\n=== VĂN BẢN CẦN PHÂN TÍCH ===\n" + rawText } : null,
+        toFilePart(fileData, mimeType),
+        fileData ? { text: "\n\nHãy đọc kỹ tệp đính kèm và trích xuất lịch họp sang danh sách đối tượng JSON theo hướng dẫn hệ thống." } : null,
+      ],
+      priority: 'smart',
+      json: true,
+      parse: JSON.parse,
+      label: 'AI-Parse',
+    });
+    return res.status(200).json({ success: true, data, model });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: 'Hệ thống AI chưa phân tích được văn bản, vui lòng thử lại sau ít phút.',
+      details: error?.message
+    });
   }
-
-  return res.status(500).json({ 
-    success: false,
-    error: 'Hệ thống AI chưa phân tích được văn bản, vui lòng thử lại sau ít phút.',
-    details: lastError?.message
-  });
 }

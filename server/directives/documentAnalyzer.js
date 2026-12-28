@@ -381,9 +381,7 @@ ${JSON.stringify(closedTasks)}
       prompt,
       fileData: effectiveFileData || null,
       mimeType: effectiveMimeType || 'application/pdf',
-      temperature: 0.15,
-      maxOutputTokens: 6144,
-      modelPriority: 'smart',
+      modelPriority: 'precise',
     });
 
     const parsed = parseAiJson(aiText);

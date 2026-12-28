@@ -295,8 +295,6 @@ ${JSON.stringify(
 
     const { text, model } = await callGemini({
       prompt,
-      temperature: 0.25,
-      maxOutputTokens: 4096,
       modelPriority: 'smart',
     });
     reportPayload.aiNarrative = text;

@@ -192,8 +192,6 @@ ${JSON.stringify(
 
       const { text, model } = await callGemini({
         prompt,
-        temperature: 0.2,
-        maxOutputTokens: 1500,
         modelPriority: 'fast',
       });
       const parsed = parseAiJson(text);

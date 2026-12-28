@@ -165,9 +165,7 @@ ${JSON.stringify(
     prompt,
     fileData: fileData || null,
     mimeType: mimeType || 'application/pdf',
-    temperature: 0.15,
-    maxOutputTokens: 5120,
-    modelPriority: 'smart',
+    modelPriority: 'precise',
   });
 
   const parsed = parseAiJson(aiText);
@@ -301,8 +299,6 @@ ${extraNote || 'Không có'}
 
   const { text, model } = await callGemini({
     prompt,
-    temperature: 0.25,
-    maxOutputTokens: 4096,
     modelPriority: 'smart',
   });
 

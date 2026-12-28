@@ -289,8 +289,6 @@ ${trimmedQ}
 
   const { text, model } = await callGemini({
     prompt,
-    temperature: 0.25,
-    maxOutputTokens: 5120,
     modelPriority: 'smart',
   });
 

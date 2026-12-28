@@ -11,7 +11,7 @@ import { createClient } from '@supabase/supabase-js';
 import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { getGeminiApiKey, runGemini } from '../server/ai/geminiModels.js';
 
 /* global process */
 
@@ -83,8 +83,7 @@ export default async function handler(req, res) {
       if (req.method !== 'POST') return err(res, 405, 'Method Not Allowed');
       if (!canEdit) return err(res, 403, 'Chỉ admin/quản lý được chạy phân tích KPI');
 
-      const geminiApiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-      if (!geminiApiKey) return err(res, 500, 'Chưa cấu hình Gemini API Key');
+      if (!getGeminiApiKey()) return err(res, 500, 'Chưa cấu hình Gemini API Key');
 
       const body = req.body || {};
       const { batchId: bid, staffData, documentStats, taskStats, documents, tasks } = body;
@@ -148,27 +147,13 @@ Trả về JSON thuần (không markdown fence):
 Tối đa 5 minh chứng KPI. KHÔNG tự xếp loại cán bộ.
       `.trim();
 
-      const models   = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
-      const genAI    = new GoogleGenerativeAI(geminiApiKey);
-      let aiText     = null;
-      let modelUsed  = null;
-      let lastErr    = null;
-
-      for (const m of models) {
-        try {
-          const mdl    = genAI.getGenerativeModel({ model: m, generationConfig: { temperature: 0.3, maxOutputTokens: 4096 } });
-          const result = await mdl.generateContent(prompt);
-          aiText    = result.response.text();
-          modelUsed = m;
-          break;
-        } catch (e) {
-          console.error(`[KPI-AI] Attempt with ${m} failed:`, e.message);
-          lastErr = e;
-          if (e.status === 401 || e.status === 403) break;
-        }
+      let aiText = null;
+      let modelUsed = null;
+      try {
+        ({ text: aiText, model: modelUsed } = await runGemini({ parts: [{ text: prompt }], priority: 'smart', label: 'KPI-AI' }));
+      } catch (e) {
+        return err(res, 500, 'AI phân tích thất bại: ' + (e?.message || 'Unknown'));
       }
-
-      if (!aiText) return err(res, 500, 'AI phân tích thất bại: ' + (lastErr?.message || 'Unknown'));
 
       let aiResult = {};
       try {

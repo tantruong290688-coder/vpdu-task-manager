@@ -204,7 +204,7 @@ function DirectiveTaskFormInner({
                 className={inputCls}
                 value={form.task_code}
                 onChange={(e) => setForm({ ...form, task_code: e.target.value })}
-                placeholder="VD: NVCD-2026-0001"
+                placeholder="Để trống để tự đánh mã, ví dụ NV.2026.045"
                 disabled={isEditing}
               />
             </div>

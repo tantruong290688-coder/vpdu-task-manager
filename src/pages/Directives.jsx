@@ -2,87 +2,167 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import {
-  Landmark, BookOpen, FileUp, BellRing, FileBarChart2, Building2, AlertTriangle,
-  Copy, HelpCircle, AlertCircle, Clock, FileSearch, UserX,
-} from 'lucide-react';
+import { AlertTriangle, BookOpen, Copy, FileBarChart2, FileText, HelpCircle, ListChecks, Settings } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { deleteDirectiveTask } from '../services/directiveService';
+import { canApproveDirectives, canManageDirectives, canUpdateDirectiveTask } from '../lib/permissions';
+import { deleteDirectiveTask, pauseDirectiveTask, proposalToDraftTask, stopDirectiveTask, undoDirectiveReview } from '../services/directiveService';
 import { getTodayVnStr } from '../lib/directiveConstants';
+import { DEFAULT_TRACKING_RULES, getAlert, isPending, isUnknownAgency, isWaitingReview } from '../lib/directiveRules';
 import { buildZaloBriefingText } from '../utils/exportDirectiveDocx';
 import {
   useDirectiveAgencies,
+  useDirectiveChains,
   useDirectiveDocuments,
   useDirectiveProposals,
   useDirectiveReminders,
   useDirectiveTasks,
+  useDirectiveUrges,
   useOfficeProfiles,
+  useTrackingRules,
 } from '../hooks/useDirectives';
-import DirectiveLedgerTab from '../components/Directives/DirectiveLedgerTab';
-import DirectiveDocumentsTab from '../components/Directives/DirectiveDocumentsTab';
-import DirectiveRemindersTab from '../components/Directives/DirectiveRemindersTab';
+import DirectiveTodayTab from '../components/Directives/DirectiveTodayTab';
+import DirectiveReviewTab from '../components/Directives/DirectiveReviewTab';
+import DirectiveTaskList from '../components/Directives/DirectiveTaskList';
+import DirectiveFullLedger from '../components/Directives/DirectiveFullLedger';
+import DirectiveSourceTab from '../components/Directives/DirectiveSourceTab';
+import DirectivePeriodReport from '../components/Directives/DirectivePeriodReport';
 import DirectiveReportsTab from '../components/Directives/DirectiveReportsTab';
-import DirectiveAgenciesTab from '../components/Directives/DirectiveAgenciesTab';
+import DirectiveSettingsTab from '../components/Directives/DirectiveSettingsTab';
 import DirectiveTaskModal from '../components/Directives/DirectiveTaskModal';
 import DirectiveDetailDrawer from '../components/Directives/DirectiveDetailDrawer';
 import AssignSpecialistModal from '../components/Directives/AssignSpecialistModal';
+import CompleteTaskDialog from '../components/Directives/CompleteTaskDialog';
+import ProgressDialog from '../components/Directives/ProgressDialog';
+import ReasonDialog from '../components/Directives/ReasonDialog';
+import UrgeDialog from '../components/Directives/UrgeDialog';
+import { Btn, Fold } from '../components/Directives/DirectiveUi';
+import { savedToast } from '../components/Directives/directiveToast';
+import { SKIP_REASONS, errorText } from '../components/Directives/directiveStyles';
+
+const TABS = [
+  { id: 'today', label: 'Việc cần làm', icon: ListChecks },
+  { id: 'ledger', label: 'Nhiệm vụ', icon: BookOpen },
+  { id: 'documents', label: 'Văn bản', icon: FileText },
+  { id: 'reports', label: 'Báo cáo', icon: FileBarChart2 },
+];
+const GUIDE = [
+  ['Đưa văn bản vào', 'Mục Văn bản: bấm Kiểm tra văn bản mới hoặc tải tệp lên, sau đó bấm Phân tích.'],
+  ['Duyệt việc', 'Mục Việc cần làm: bấm Bắt đầu duyệt, mỗi việc chọn một trong ba nút.'],
+  ['Đôn đốc', 'Việc quá hạn, sắp đến hạn hiện theo từng cơ quan. Bấm Đôn đốc để lấy nội dung gửi.'],
+  ['Ghi kết quả, báo cáo', 'Bấm Đã xong khi có văn bản chứng minh. Mục Báo cáo tải tệp Word theo tuần, tháng, quý, năm.'],
+];
+const NO_TASKS = [];
 
 export default function Directives() {
   const { profile } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const today = getTodayVnStr();
 
-  const activeTab = searchParams.get('tab') || 'ledger';
   const urlFilter = searchParams.get('filter') || '';
+  const activeTab = searchParams.get('tab') || (urlFilter ? 'ledger' : 'today');
   const openTaskId = searchParams.get('open') || null;
 
-  const [extraFilters, setExtraFilters] = useState({ keyword: '' });
-  const filters = { ...extraFilters, quickFilter: urlFilter };
+  const [extraFilters, setExtraFilters] = useState({ keyword: '', agency: '' });
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState(null);
   const [assigningTask, setAssigningTask] = useState(null);
   const [deletingTaskId, setDeletingTaskId] = useState(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const handleFiltersChange = (nextFilters) => {
-    const { quickFilter, ...rest } = nextFilters;
-    setExtraFilters(rest);
-    if (quickFilter !== urlFilter) {
-      const next = new URLSearchParams(searchParams);
-      if (quickFilter) next.set('filter', quickFilter);
-      else next.delete('filter');
-      setSearchParams(next, { replace: true });
-    }
-  };
-
-  const tasksQuery = useDirectiveTasks(filters);
-  const allTasksQuery = useDirectiveTasks({});
+  const tasksQuery = useDirectiveTasks();
   const agenciesQuery = useDirectiveAgencies();
   const documentsQuery = useDirectiveDocuments();
   const proposalsQuery = useDirectiveProposals('pending');
   const remindersQuery = useDirectiveReminders();
   const profilesQuery = useOfficeProfiles();
+  const rulesQuery = useTrackingRules();
+  const chainsQuery = useDirectiveChains();
+  const urgesQuery = useDirectiveUrges();
 
-  const invalidateAll = () => {
-    queryClient.invalidateQueries({ queryKey: ['directive-tasks'] });
-    queryClient.invalidateQueries({ queryKey: ['directive-documents'] });
-    queryClient.invalidateQueries({ queryKey: ['directive-proposals'] });
-    queryClient.invalidateQueries({ queryKey: ['directive-reminders'] });
-    queryClient.invalidateQueries({ queryKey: ['directive-agencies'] });
-    queryClient.invalidateQueries({ queryKey: ['directive-dashboard-stats'] });
+  const tasks = tasksQuery.data || NO_TASKS;
+  const agencies = agenciesQuery.data || [];
+  const activeAgencies = agencies.filter((a) => a.is_active !== false);
+  const profiles = profilesQuery.data || [];
+  const documents = documentsQuery.data || [];
+  const proposals = proposalsQuery.data || [];
+  const rules = rulesQuery.data || DEFAULT_TRACKING_RULES;
+  const schemaError = tasksQuery.error;
+
+  const canManage = canManageDirectives(profile);
+  const canReview = canManage || canApproveDirectives(profile);
+  const canCreate = profile?.role !== 'viewer' && profile?.role !== 'agency';
+
+  const pendingTasks = tasks.filter(isPending);
+  const draftTasks = canReview
+    ? proposals
+        .filter((p) => p.proposal_type === 'create_task')
+        .map((p) => ({ ...proposalToDraftTask(p, activeAgencies), id: `proposal-${p.id}`, proposal: p }))
+    : [];
+  const todayCount =
+    tasks.filter((t) => isWaitingReview(t) || getAlert(t, today, rules).level > 0).length +
+    (canReview ? pendingTasks.length + draftTasks.length : 0);
+
+  const refresh = () => {
+    for (const key of ['tasks', 'documents', 'proposals', 'reminders', 'urges', 'agencies', 'dashboard-stats']) {
+      queryClient.invalidateQueries({ queryKey: [`directive-${key}`] });
+    }
+    setRefreshKey((n) => n + 1);
   };
 
-  const handleTabChange = (tabId) => {
-    const next = new URLSearchParams(searchParams);
-    next.set('tab', tabId);
-    setSearchParams(next, { replace: true });
+  const navigate = (params) => {
+    setSearchParams(params, { replace: true });
+    window.scrollTo(0, 0);
   };
-
-  const handleOpenDetail = (id) => {
+  const openDetail = (id) => {
     const next = new URLSearchParams(searchParams);
     if (id) next.set('open', id);
     else next.delete('open');
     setSearchParams(next, { replace: true });
+  };
+  const openList = (filter = '', agency = '') => {
+    setExtraFilters({ keyword: '', agency });
+    navigate({ tab: 'ledger', ...(filter ? { filter } : {}) });
+  };
+  const changeFilters = ({ quickFilter, ...rest }) => {
+    setExtraFilters(rest);
+    if (quickFilter !== urlFilter) setSearchParams({ tab: 'ledger', ...(quickFilter ? { filter: quickFilter } : {}) }, { replace: true });
+  };
+
+  const editTask = (t) => {
+    setEditingTask(t);
+    setIsTaskModalOpen(true);
+  };
+  const finish = (message) => {
+    setDialog(null);
+    savedToast(message);
+    refresh();
+  };
+  const runNow = async (action, message) => {
+    try {
+      await action();
+      finish(message);
+    } catch (err) {
+      toast.error(errorText(err));
+    }
+  };
+
+  const actions = {
+    open: openDetail,
+    list: openList,
+    review: () => navigate({ tab: 'review' }),
+    documents: () => navigate({ tab: 'documents' }),
+    progress: (task) => setDialog({ type: 'progress', task }),
+    complete: (task) => setDialog({ type: 'complete', task }),
+    urge: (agency, group) => setDialog({ type: 'urge', agency, tasks: group }),
+    canUrge: (t) => getAlert(t, today, rules).level > 0 && !isUnknownAgency(t.lead_agency_name) && canUpdateDirectiveTask(profile, t),
+    pause: (task) => setDialog({ type: 'pause', task }),
+    stop: (task) => setDialog({ type: 'stop', task }),
+    resume: (task) => runNow(() => pauseDirectiveTask({ task, paused: false, profile }), 'Đã tiếp tục theo dõi.'),
+    restore: (task) => runNow(() => undoDirectiveReview(task), 'Đã đưa vào danh sách chờ duyệt.'),
+    reviewTask: (task) => navigate({ tab: 'review', task: task.id }),
   };
 
   const handleDeleteTask = async (task) => {
@@ -94,9 +174,9 @@ export default function Directives() {
     setDeletingTaskId(task.id);
     try {
       await deleteDirectiveTask({ task, profile });
-      if (openTaskId === task.id) handleOpenDetail(null);
+      if (openTaskId === task.id) openDetail(null);
       toast.success(`Đã xóa nhiệm vụ chỉ đạo [${task.task_code}]`);
-      invalidateAll();
+      refresh();
     } catch (err) {
       toast.error(err.message || 'Không thể xóa nhiệm vụ chỉ đạo (yêu cầu quyền Lãnh đạo VP/quản trị phân hệ)');
     } finally {
@@ -104,268 +184,222 @@ export default function Directives() {
     }
   };
 
-  const pendingProposalsCount = (proposalsQuery.data || []).length;
-  const manualUrgeCount = (remindersQuery.data || []).filter((r) => r.needs_manual_office_urge && r.status === 'queued_for_office').length;
-  const schemaError = tasksQuery.error;
-
-  const allTasksList = allTasksQuery.data || [];
-  const todayVn = getTodayVnStr();
-  const [ty, tm, td] = todayVn.split('-').map(Number);
-  const in2DaysVn = new Date(Date.UTC(ty, tm - 1, td + 2)).toISOString().slice(0, 10);
-  const isOpenTask = (t) =>
-    !t.tracking_closed && !['completed_verified', 'closed', 'cancelled', 'replaced'].includes(t.business_status);
-
-  const urgentCounts = {
-    overdue: allTasksList.filter((t) => isOpenTask(t) && t.due_date && t.due_date < todayVn).length,
-    dueSoon: allTasksList.filter((t) => isOpenTask(t) && t.due_date && t.due_date >= todayVn && t.due_date <= in2DaysVn).length,
-    pendingReview: allTasksList.filter((t) => !t.tracking_closed && t.business_status === 'reported_pending_review').length,
-    unassigned: allTasksList.filter((t) => isOpenTask(t) && !t.monitor_specialist_id).length,
-  };
-
-  const handleCopyZaloBriefing = async () => {
-    const text = buildZaloBriefingText(allTasksList);
+  const copyBriefing = async () => {
     try {
-      await navigator.clipboard.writeText(text);
-      toast.success('Đã sao chép bản tin ngắn — bạn có thể dán thẳng vào nhóm Zalo Thường trực / cơ quan!');
+      await navigator.clipboard.writeText(buildZaloBriefingText(tasks, rules));
+      toast.success('Đã sao chép bản tin. Mở nhóm Zalo và dán vào.');
     } catch {
-      toast.error('Không thể tự động sao chép, vui lòng thử lại.');
+      toast.error('Trình duyệt không cho sao chép. Hãy thử lại.');
     }
   };
 
-  const handleJumpQuickFilter = (filterKey) => {
-    const next = new URLSearchParams(searchParams);
-    next.set('tab', 'ledger');
-    if (filterKey) next.set('filter', filterKey);
-    else next.delete('filter');
-    setSearchParams(next, { replace: true });
-  };
-
-  const tabs = [
-    { id: 'ledger', label: 'Sổ theo dõi nhiệm vụ chỉ đạo', icon: BookOpen, badge: (tasksQuery.data || []).length },
-    { id: 'documents', label: 'Nguồn văn bản & AI bóc tách', icon: FileUp, badge: pendingProposalsCount, badgeHighlight: pendingProposalsCount > 0 },
-    { id: 'reminders', label: 'Đôn đốc & Nhắc việc', icon: BellRing, badge: manualUrgeCount, badgeHighlight: manualUrgeCount > 0 },
-    { id: 'reports', label: 'Báo cáo điều hành', icon: FileBarChart2 },
-    { id: 'agencies', label: 'Cơ quan & Cấu hình', icon: Building2 },
-  ];
+  const inSettings = ['settings', 'agencies', 'reminders'].includes(activeTab);
 
   return (
-    <div className="space-y-4 px-3 sm:px-0 pb-28">
-      {/* Banner */}
-      <div className="bg-gradient-to-r from-[#b91c1c] via-[#991b1b] to-[#7f1d1d] rounded-[24px] p-5 md:p-6 text-white shadow-lg relative overflow-hidden">
-        <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 blur-2xl pointer-events-none" />
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur-sm flex items-center justify-center shrink-0">
-              <Landmark size={24} />
-            </div>
-            <div>
-              <h1 className="text-[18px] md:text-[22px] font-black tracking-tight">
-                Theo dõi nhiệm vụ chỉ đạo của Đảng ủy
-              </h1>
-              <p className="text-[12px] md:text-[13px] text-red-100/90 mt-0.5 max-w-2xl">
-                Tham mưu, theo dõi, đôn đốc, kiểm tra kết luận, nghị quyết, văn bản chỉ đạo của Đảng ủy, Ban Thường vụ, Thường trực Đảng ủy xã Trà Bồng.
-              </p>
-            </div>
-          </div>
-
-          {/* Nút thao tác nhanh cho Lãnh đạo & người không rành CNTT */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleCopyZaloBriefing}
-              className="px-3.5 py-2 rounded-xl bg-white text-[#b91c1c] hover:bg-red-50 text-[12px] font-black flex items-center gap-1.5 shadow-sm transition-colors"
-            >
-              <Copy size={14} /> Chép bản tin gửi Zalo
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowGuide((v) => !v)}
-              className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[12px] font-bold flex items-center gap-1.5 transition-colors"
-            >
-              <HelpCircle size={14} /> {showGuide ? 'Ẩn hướng dẫn' : 'Hướng dẫn 4 bước'}
-            </button>
-          </div>
+    <div className="mx-auto max-w-6xl space-y-4 px-3 pb-28 sm:px-0">
+      <div>
+        <h1 className="sr-only">Theo dõi nhiệm vụ chỉ đạo</h1>
+        <div className="flex flex-wrap justify-end gap-1">
+          <Btn kind="quiet" onClick={copyBriefing}><Copy size={16} /> Chép bản tin Zalo</Btn>
+          <Btn kind="quiet" aria-expanded={showGuide} onClick={() => setShowGuide((v) => !v)}><HelpCircle size={16} /> Hướng dẫn</Btn>
+          <Btn kind="quiet" aria-current={inSettings ? 'page' : undefined} onClick={() => navigate({ tab: 'settings' })}><Settings size={16} /> Cài đặt</Btn>
         </div>
       </div>
 
-      {/* Hướng dẫn 4 bước siêu dễ hiểu cho cán bộ mới / không rành CNTT */}
       {showGuide && (
-        <div className="bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px]">
-          {[
-            { step: 'Bước 1', title: 'Nạp văn bản đầu vào', desc: 'Vào tab "Nguồn văn bản", bấm "Đồng bộ Google Drive" hoặc tải tệp PDF/Word lên.' },
-            { step: 'Bước 2', title: 'Xác nhận đề xuất AI', desc: 'Bấm "Xác nhận phi mật & AI phân tích", kiểm tra trích dẫn (sửa nhanh nếu cần) rồi bấm "Xác nhận áp dụng".' },
-            { step: 'Bước 3', title: 'Giao chuyên viên theo dõi', desc: 'Tại Sổ theo dõi, bấm "+ Giao chuyên viên" để tạo việc nội bộ theo dõi, đôn đốc cho chuyên viên VP.' },
-            { step: 'Bước 4', title: 'Kiểm tra báo cáo & Chốt', desc: 'Mở hồ sơ → tải báo cáo PDF/Word lên cho AI đối chiếu → Lãnh đạo kiểm tra và bấm "Xác nhận hoàn thành".' },
-          ].map((g, i) => (
-            <div key={i} className="bg-white dark:bg-[#0f172a] p-3 rounded-xl border border-blue-100 dark:border-slate-800">
-              <span className="inline-block px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-black mb-1">{g.step}</span>
-              <p className="font-extrabold text-slate-800 dark:text-white">{g.title}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">{g.desc}</p>
-            </div>
+        <ol className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0f172a] sm:grid-cols-2 lg:grid-cols-4">
+          {GUIDE.map(([title, text], i) => (
+            <li key={title} className="text-[14px]">
+              <p className="font-extrabold text-slate-800 dark:text-white">{i + 1}. {title}</p>
+              <p className="mt-0.5 text-slate-600 dark:text-slate-300">{text}</p>
+            </li>
           ))}
-        </div>
+        </ol>
       )}
 
-      {/* Thanh Việc cần xử lý ngay hôm nay (1 chạm lọc thẳng Sổ theo dõi) */}
-      {!schemaError && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-          {[
-            { label: 'Nhiệm vụ quá hạn', val: urgentCounts.overdue, icon: AlertCircle, filter: 'overdue', cls: 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300' },
-            { label: 'Hạn hôm nay & ≤2 ngày', val: urgentCounts.dueSoon, icon: Clock, filter: 'due_soon', cls: 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300' },
-            { label: 'Báo cáo chờ kiểm tra', val: urgentCounts.pendingReview, icon: FileSearch, filter: 'pending_review', cls: 'bg-violet-50 dark:bg-violet-950/30 border-violet-200 dark:border-violet-900 text-violet-700 dark:text-violet-300' },
-            { label: 'Chưa giao CV theo dõi', val: urgentCounts.unassigned, icon: UserX, filter: 'unassigned', cls: 'bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-900 text-sky-700 dark:text-sky-300' },
-          ].map((c, idx) => {
-            const Icon = c.icon;
-            return (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => handleJumpQuickFilter(c.filter)}
-                className={`px-4 py-3 rounded-2xl border flex items-center justify-between gap-2 text-left transition-all hover:shadow-md active:scale-[0.99] ${c.cls}`}
-              >
-                <div className="min-w-0">
-                  <p className="text-[11px] font-extrabold truncate">{c.label}</p>
-                  <p className="text-[10px] opacity-75">Bấm để xem danh sách</p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Icon size={17} />
-                  <span className="text-2xl font-black">{c.val}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <nav className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 dark:border-slate-800 dark:bg-[#0f172a] sm:grid-cols-4" aria-label="Các mục theo dõi nhiệm vụ">
+        {TABS.map(({ id, label, icon }) => {
+          const Icon = icon;
+          const active = activeTab === id || (id === 'today' && activeTab === 'review');
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-current={active ? 'page' : undefined}
+              onClick={() => (id === 'ledger' ? openList() : navigate(id === 'today' ? {} : { tab: id }))}
+              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 text-[15px] font-extrabold ${
+                active ? 'bg-[#b91c1c] text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon size={17} className="shrink-0" />
+              {label}
+              {id === 'today' && todayCount > 0 && (
+                <span className={`rounded-full px-2 py-0.5 text-[13px] ${active ? 'bg-white/25' : 'bg-red-100 text-red-800'}`}>{todayCount}</span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
-      {/* Cảnh báo nếu chưa chạy Migration 051 */}
       {schemaError && (
-        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 flex items-start gap-3 text-[13px]">
-          <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+        <div className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-[14px] text-red-800 dark:border-red-800 dark:bg-red-950/30 dark:text-red-200">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
           <div>
-            <p className="font-black">Phân hệ cần thực thi SQL Migration 051 trên Supabase</p>
-            <p className="text-[12px] mt-0.5">
-              Vui lòng sao lưu cơ sở dữ liệu và chạy tệp <code>supabase/migrations/051_directive_tracking_module.sql</code> trong Supabase SQL Editor. Chi tiết lỗi: {schemaError.message}
+            <p className="font-black">Chưa đọc được dữ liệu theo dõi nhiệm vụ</p>
+            <p className="mt-0.5">
+              Kiểm tra kết nối mạng rồi tải lại trang. Nếu vẫn lỗi, người quản trị kiểm tra cấu trúc cơ sở dữ liệu (migration 051 và 053). Chi tiết: {schemaError.message}
             </p>
           </div>
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <div className="bg-white dark:bg-[#0f172a] p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-1 overflow-x-auto">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => handleTabChange(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-[12px] sm:text-[13px] font-extrabold whitespace-nowrap transition-all ${
-                active
-                  ? 'bg-[#b91c1c] text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon size={16} />
-              <span>{tab.label}</span>
-              {typeof tab.badge === 'number' && tab.badge > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                    active
-                      ? 'bg-white/25 text-white'
-                      : tab.badgeHighlight
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {activeTab === 'today' &&
+        (tasksQuery.isLoading ? (
+          <p className="p-8 text-center text-[15px] text-slate-500">Đang tải dữ liệu theo dõi...</p>
+        ) : (
+          !schemaError && <DirectiveTodayTab tasks={tasks} draftTasks={draftTasks} urges={urgesQuery.data || {}} rules={rules} actions={actions} />
+        ))}
 
-      {/* Tab Content */}
-      {activeTab === 'ledger' && (
-        <DirectiveLedgerTab
-          tasks={tasksQuery.data || []}
-          isLoading={tasksQuery.isLoading}
-          filters={filters}
-          onFiltersChange={handleFiltersChange}
-          agencies={agenciesQuery.data || []}
-          profiles={profilesQuery.data || []}
-          onOpenDetail={handleOpenDetail}
-          onCreateNew={() => {
-            setEditingTask(null);
-            setIsTaskModalOpen(true);
-          }}
-          onAssignSpecialist={(t) => setAssigningTask(t)}
-          onDeleteTask={handleDeleteTask}
-          deletingTaskId={deletingTaskId}
-          onRefresh={invalidateAll}
+      {activeTab === 'review' && canReview && !tasksQuery.isLoading && !agenciesQuery.isLoading && !proposalsQuery.isLoading && (
+        <DirectiveReviewTab
+          initialTaskId={searchParams.get('task') || ''}
+          pendingTasks={pendingTasks}
+          draftTasks={draftTasks}
+          agencies={agencies}
+          profiles={profiles}
+          documents={documents}
+          rules={rules}
+          onChanged={refresh}
+          onEdit={editTask}
+          onBack={() => navigate({})}
         />
+      )}
+
+      {activeTab === 'ledger' && (
+        <DirectiveTaskList
+          tasks={tasks}
+          isLoading={tasksQuery.isLoading}
+          rules={rules}
+          filters={{ ...extraFilters, quickFilter: urlFilter }}
+          onFiltersChange={changeFilters}
+          canCreate={canCreate}
+          onCreate={() => editTask(null)}
+          onOpen={openDetail}
+          onReview={canReview && pendingTasks.length + draftTasks.length > 0 ? actions.review : null}
+        >
+          <DirectiveFullLedger
+            agencies={agencies}
+            profiles={profiles}
+            onOpenDetail={openDetail}
+            onCreateNew={() => editTask(null)}
+            onAssignSpecialist={setAssigningTask}
+            onDeleteTask={handleDeleteTask}
+            deletingTaskId={deletingTaskId}
+            onRefresh={refresh}
+          />
+        </DirectiveTaskList>
       )}
 
       {activeTab === 'documents' && (
-        <DirectiveDocumentsTab
-          documents={documentsQuery.data || []}
-          proposals={proposalsQuery.data || []}
-          tasks={allTasksList}
+        <DirectiveSourceTab
+          documents={documents}
+          proposals={proposals}
+          tasks={tasks}
+          chains={chainsQuery.data || []}
           isLoading={documentsQuery.isLoading}
-          onChanged={invalidateAll}
-          onOpenTask={handleOpenDetail}
-        />
-      )}
-
-      {activeTab === 'reminders' && (
-        <DirectiveRemindersTab
-          reminders={remindersQuery.data || []}
-          onOpenTask={handleOpenDetail}
-          onChanged={invalidateAll}
+          onChanged={refresh}
+          onOpenTask={openDetail}
+          onReview={actions.review}
         />
       )}
 
       {activeTab === 'reports' && (
-        <DirectiveReportsTab onOpenTask={handleOpenDetail} />
+        <>
+          <DirectivePeriodReport tasks={tasks} rules={rules} />
+          <Fold title="Mẫu báo cáo khác: hằng ngày, theo cơ quan, theo chuyên viên">
+            <DirectiveReportsTab onOpenTask={openDetail} />
+          </Fold>
+        </>
       )}
 
-      {activeTab === 'agencies' && (
-        <DirectiveAgenciesTab
-          agencies={agenciesQuery.data || []}
-          profiles={profilesQuery.data || []}
-          onChanged={invalidateAll}
+      {inSettings && (
+        <DirectiveSettingsTab
+          rules={rules}
+          rulesReady={!rulesQuery.isLoading}
+          agencies={agencies}
+          profiles={profiles}
+          reminders={remindersQuery.data || []}
+          onChanged={refresh}
+          onOpenTask={openDetail}
+          showReminders={activeTab === 'reminders'}
         />
       )}
 
-      {/* Modals & Drawer */}
+      <DirectiveDetailDrawer
+        taskId={openTaskId}
+        onClose={() => openDetail(null)}
+        profiles={profiles}
+        onEditTask={editTask}
+        onChanged={refresh}
+        actions={actions}
+        rules={rules}
+        refreshKey={refreshKey}
+      />
+
       <DirectiveTaskModal
         isOpen={isTaskModalOpen}
         onClose={() => setIsTaskModalOpen(false)}
         initialTask={editingTask}
-        agencies={agenciesQuery.data || []}
-        profiles={profilesQuery.data || []}
-        documents={documentsQuery.data || []}
-        onSaved={invalidateAll}
-      />
-
-      <DirectiveDetailDrawer
-        taskId={openTaskId}
-        onClose={() => handleOpenDetail(null)}
-        profiles={profilesQuery.data || []}
-        onEditTask={(t) => {
-          setEditingTask(t);
-          setIsTaskModalOpen(true);
-        }}
-        onChanged={invalidateAll}
+        agencies={agencies}
+        profiles={profiles}
+        documents={documents}
+        onSaved={refresh}
       />
 
       <AssignSpecialistModal
         isOpen={Boolean(assigningTask)}
         onClose={() => setAssigningTask(null)}
         directiveTask={assigningTask}
-        profiles={profilesQuery.data || []}
-        onAssigned={invalidateAll}
+        profiles={profiles}
+        onAssigned={refresh}
       />
+
+      {dialog?.type === 'progress' && (
+        <ProgressDialog task={dialog.task} rules={rules} onClose={() => setDialog(null)} onDone={finish} onComplete={() => actions.complete(dialog.task)} />
+      )}
+      {dialog?.type === 'complete' && (
+        <CompleteTaskDialog task={dialog.task} agencies={activeAgencies} onClose={() => setDialog(null)} onDone={finish} />
+      )}
+      {dialog?.type === 'urge' && (
+        <UrgeDialog agency={dialog.agency} tasks={dialog.tasks} rules={rules} onClose={() => setDialog(null)} onDone={finish} />
+      )}
+      {dialog?.type === 'pause' && (
+        <ReasonDialog
+          title="Tạm dừng theo dõi"
+          subject={dialog.task.title}
+          suggestions={['Chờ cấp trên hướng dẫn', 'Chờ ý kiến Thường trực']}
+          confirmLabel="Tạm dừng"
+          onClose={() => setDialog(null)}
+          onConfirm={async (reason) => {
+            await pauseDirectiveTask({ task: dialog.task, paused: true, reason, profile });
+            finish('Đã tạm dừng.');
+          }}
+        />
+      )}
+      {dialog?.type === 'stop' && (
+        <ReasonDialog
+          title="Dừng theo dõi"
+          subject={dialog.task.title}
+          suggestions={SKIP_REASONS}
+          confirmLabel="Dừng theo dõi"
+          onClose={() => setDialog(null)}
+          onConfirm={async (reason) => {
+            await stopDirectiveTask({ task: dialog.task, reason, profile });
+            finish('Đã dừng theo dõi.');
+          }}
+          onComplete={() => actions.complete(dialog.task)}
+        />
+      )}
     </div>
   );
 }

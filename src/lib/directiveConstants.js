@@ -1,5 +1,6 @@
 import PizZip from 'pizzip';
 import * as XLSX from 'xlsx';
+import { submittedDate } from './directiveRules';
 
 export const ISSUING_BODIES = [
   'Đảng ủy',
@@ -41,7 +42,7 @@ export const SECURITY_LEVELS = [
 ];
 
 export const DIRECTIVE_STATUS_MAP = {
-  pending_confirm: { label: 'Chờ xác nhận', color: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300' },
+  pending_confirm: { label: 'Chờ duyệt', color: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300' },
   assigned: { label: 'Đã giao', color: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-900/30 dark:text-sky-300' },
   in_progress: { label: 'Đang thực hiện', color: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300' },
   reported_pending_review: { label: 'Đã báo cáo - Chờ kiểm tra', color: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-900/30 dark:text-violet-300' },
@@ -97,7 +98,7 @@ export function getTodayVnStr() {
 export function getDirectiveDeadlineState(task) {
   if (!task) return { key: 'none', label: 'Chưa đặt hạn', color: 'bg-slate-100 text-slate-500' };
   if (task.tracking_closed || ['completed_verified', 'closed'].includes(task.business_status)) {
-    const doneDate = (task.completed_at || task.verified_at || '').slice(0, 10);
+    const doneDate = submittedDate(task);
     if (task.due_date && doneDate && doneDate > task.due_date) {
       return { key: 'done_late', label: 'Hoàn thành (trễ hạn)', color: 'bg-amber-50 text-amber-700' };
     }
@@ -105,6 +106,9 @@ export function getDirectiveDeadlineState(task) {
   }
   if (['cancelled', 'replaced'].includes(task.business_status)) {
     return { key: 'inactive', label: 'Ngừng theo dõi', color: 'bg-slate-100 text-slate-500' };
+  }
+  if (task.business_status === 'pending_confirm') {
+    return { key: 'pending', label: 'Chưa giao', color: 'bg-slate-100 text-slate-600' };
   }
   if (!task.due_date) {
     return { key: 'no_due', label: 'Không ghi hạn', color: 'bg-slate-100 text-slate-600' };

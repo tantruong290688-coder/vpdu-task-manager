@@ -18,17 +18,15 @@ import {
 } from '../../lib/permissions';
 import {
   AI_ASSESSMENT_MAP,
-  DIRECTIVE_STATUS_MAP,
   SECURITY_LEVELS,
   checkClientDocumentSecurity,
   extractTextFromFile,
   fmtDateVn,
-  getDirectiveDeadlineState,
+  getTodayVnStr,
   readFileAsBase64,
 } from '../../lib/directiveConstants';
 import {
   addDirectiveEvidence,
-  approveAndCloseDirectiveTask,
   compareReportWithAi,
   draftUrgeWithAi,
   extendDirectiveDeadline,
@@ -39,7 +37,9 @@ import {
   updateDirectiveTask,
 } from '../../services/directiveService';
 import { exportUrgeDraftDocx } from '../../utils/exportDirectiveDocx';
+import { PRIORITIES, describeDue, describeStatus, isPaused, isPending, isRunning, isStopped, isWaitingReview, submittedDate } from '../../lib/directiveRules';
 import AssignSpecialistModal from './AssignSpecialistModal';
+import { Btn, StatusTag } from './DirectiveUi';
 
 export default function DirectiveDetailDrawer({
   taskId,
@@ -47,6 +47,9 @@ export default function DirectiveDetailDrawer({
   profiles = [],
   onEditTask,
   onChanged,
+  actions,
+  rules,
+  refreshKey = 0,
 }) {
   const { profile } = useAuth();
   const navigate = useNavigate();
@@ -84,8 +87,6 @@ export default function DirectiveDetailDrawer({
   const [uploadingEv, setUploadingEv] = useState(false);
 
   // Governance Approve / Close / Reopen
-  const [appraisalText, setAppraisalText] = useState('');
-  const [approving, setApproving] = useState(false);
   const [reopenReason, setReopenReason] = useState('');
   const [reopening, setReopening] = useState(false);
 
@@ -155,7 +156,6 @@ export default function DirectiveDetailDrawer({
       setQuickFollowup(t.followup_notes || '');
       setQuickDiff(t.difficulties || '');
       setQuickProposal(t.proposed_solution || '');
-      setAppraisalText(t.appraisal_opinion || '');
 
       setReports(repRes.data || []);
       setEvidences(evRes.data || []);
@@ -186,7 +186,7 @@ export default function DirectiveDetailDrawer({
       loadDossier();
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadDossier]);
+  }, [loadDossier, refreshKey]);
 
   if (!taskId) return null;
 
@@ -415,28 +415,6 @@ export default function DirectiveDetailDrawer({
     }
   };
 
-  const handleApproveClose = async () => {
-    if (!canApprove) {
-      return toast.error('Chỉ người có thẩm quyền (can_approve_directives) mới được xác nhận hoàn thành & kết thúc theo dõi.');
-    }
-    setApproving(true);
-    try {
-      await approveAndCloseDirectiveTask({
-        directiveTaskId: task.id,
-        appraisalOpinion: appraisalText,
-        closeTracking: true,
-        profile,
-      });
-      toast.success('Đã xác nhận hoàn thành và chuyển sang Kết thúc theo dõi (ngừng nhắc hạn tự động).');
-      loadDossier();
-      onChanged?.();
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setApproving(false);
-    }
-  };
-
   const handleReopen = async () => {
     if (!reopenReason.trim()) return toast.error('Bắt buộc nhập lý do mở lại nhiệm vụ.');
     setReopening(true);
@@ -483,8 +461,21 @@ export default function DirectiveDetailDrawer({
     }
   };
 
-  const statusMeta = task ? DIRECTIVE_STATUS_MAP[task.business_status] || DIRECTIVE_STATUS_MAP.assigned : null;
-  const deadlineMeta = task ? getDirectiveDeadlineState(task) : null;
+  const today = getTodayVnStr();
+  const dossier = task ? { ...task, directive_evidences: evidences } : null;
+  const ledgerRows = task
+    ? [
+        ['Nguồn giao', task.directive_source],
+        ['Mức độ', task.priority && task.priority !== 'thuong' ? PRIORITIES[task.priority] : ''],
+        ['Lĩnh vực', task.field_area],
+        ['Văn bản ghi hạn', task.due_text ? `“${task.due_text}”` : ''],
+        ['Ngày nộp kết quả', submittedDate(task) ? fmtDateVn(submittedDate(task)) : ''],
+        ['Người xác nhận', task.confirmed_by_name],
+        ['Lý do chậm', task.delay_reason ? `${task.delay_reason}${task.delay_kind ? ` (${task.delay_kind.toLowerCase()})` : ''}` : ''],
+        [isPaused(task) ? 'Lý do tạm dừng' : 'Lý do không theo dõi', task.stop_reason],
+        ['Gợi ý', task.suggestion],
+      ].filter(([, v]) => v)
+    : [];
 
   return (
     <>
@@ -535,6 +526,33 @@ export default function DirectiveDetailDrawer({
             </div>
           </div>
 
+          {/* Thao tác chính theo tình trạng của việc */}
+          {task && !loading && !task.tracking_closed && (canUpdate || canApprove) && (
+            <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap gap-2 shrink-0">
+              {isPending(task) && (canManage || canApprove) && (
+                <Btn kind="primary" onClick={() => actions.reviewTask(dossier)}>Duyệt việc này</Btn>
+              )}
+              {isRunning(task) && (
+                <>
+                  <Btn kind="primary" onClick={() => actions.progress(dossier)}>Cập nhật tiến độ</Btn>
+                  <Btn onClick={() => actions.complete(dossier)}>Đã xong</Btn>
+                  {actions.canUrge(task) && <Btn onClick={() => actions.urge(task.lead_agency_name, [dossier])}>Đôn đốc</Btn>}
+                </>
+              )}
+              {isWaitingReview(task) && canApprove && (
+                <Btn kind="primary" onClick={() => actions.complete(dossier)}>Kiểm tra, xác nhận</Btn>
+              )}
+              {(canManage || canApprove) && (
+                <>
+                  {isRunning(task) && <Btn kind="quiet" onClick={() => actions.pause(dossier)}>Tạm dừng</Btn>}
+                  {isPaused(task) && <Btn kind="primary" onClick={() => actions.resume(dossier)}>Tiếp tục thực hiện</Btn>}
+                  {!isPending(task) && !isStopped(task) && <Btn kind="quiet" onClick={() => actions.stop(dossier)}>Dừng theo dõi</Btn>}
+                  {isStopped(task) && <Btn onClick={() => actions.restore(dossier)}>Đưa lại vào danh sách chờ duyệt</Btn>}
+                </>
+              )}
+            </div>
+          )}
+
           {/* Sub-tabs */}
           <div className="px-5 pt-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 overflow-x-auto bg-slate-50/70 dark:bg-slate-900/50 shrink-0">
             {[
@@ -577,11 +595,10 @@ export default function DirectiveDetailDrawer({
                   <div className="space-y-5">
                     {/* Status Row */}
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className={`px-3 py-1 rounded-full text-[12px] font-extrabold border ${statusMeta.color}`}>
-                        {statusMeta.label}
-                      </span>
-                      <span className={`px-3 py-1 rounded-full text-[12px] font-bold ${deadlineMeta.color}`}>
-                        {deadlineMeta.label} {task.due_date ? `• Hạn: ${fmtDateVn(task.due_date)}` : ''}
+                      <StatusTag status={describeStatus(task, today, rules)} />
+                      <span className="text-[14px] font-semibold text-slate-700 dark:text-slate-200">
+                        {task.due_date ? `Hạn ${fmtDateVn(task.due_date)}` : task.task_kind === 'thuong_xuyen' ? 'Việc thường xuyên' : 'Chưa có hạn'}
+                        {describeDue(task, today, rules) ? ` (${describeDue(task, today, rules).toLowerCase()})` : ''}
                       </span>
                       <span className="px-3 py-1 rounded-full text-[12px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                         Tiến độ cơ quan: {task.progress}%
@@ -648,6 +665,24 @@ export default function DirectiveDetailDrawer({
                       </div>
                     </div>
 
+                    {ledgerRows.length > 0 && (
+                      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[14px]">
+                        {ledgerRows.map(([label, value]) => (
+                          <div key={label}>
+                            <dt className="text-[13px] text-slate-500 dark:text-slate-400">{label}</dt>
+                            <dd className="font-semibold text-slate-800 dark:text-slate-100">{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+
+                    {task.confirm_points?.length > 0 && !task.tracking_closed && (
+                      <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-[14px]">
+                        <p className="font-bold mb-1">Điểm cần xác nhận</p>
+                        <ul className="list-disc pl-5 space-y-1">{task.confirm_points.map((c) => <li key={c}>{c}</li>)}</ul>
+                      </div>
+                    )}
+
                     {/* Nội dung chỉ đạo & Trích dẫn nguyên văn */}
                     <div className="space-y-3">
                       <div>
@@ -665,6 +700,15 @@ export default function DirectiveDetailDrawer({
                           <p className="italic text-slate-700 dark:text-slate-300">“{task.source_citation}”</p>
                         </div>
                       )}
+
+                      {(task.extra_citations || []).map((c, i) => (
+                        <div key={i} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border-l-4 border-slate-300 text-[13px]">
+                          <p className="font-bold mb-1">
+                            Căn cứ bổ sung: {c.so || '[...]'}{c.ngay ? ` ngày ${fmtDateVn(c.ngay)}` : ''}{c.muc ? ` (${c.muc})` : ''}
+                          </p>
+                          {c.trich && <p className="italic text-slate-700 dark:text-slate-300">“{c.trich}”</p>}
+                        </div>
+                      ))}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
@@ -1138,7 +1182,7 @@ export default function DirectiveDetailDrawer({
                             <div className="min-w-0">
                               <p className="text-[13px] font-bold text-slate-800 dark:text-white truncate">{ev.title}</p>
                               <p className="text-[11px] text-slate-500">
-                                {ev.file_name || 'Ghi nhận hồ sơ'} • Tải lên: {fmtDateVn(ev.created_at)}
+                                {ev.file_name || 'Ghi nhận hồ sơ'} • {ev.evidence_date ? `Ngày: ${fmtDateVn(ev.evidence_date)}` : `Tải lên: ${fmtDateVn(ev.created_at)}`}
                               </p>
                             </div>
                             {ev.storage_url && (
@@ -1290,34 +1334,19 @@ export default function DirectiveDetailDrawer({
                           </h4>
                         </div>
                         <p className="text-[12px] text-slate-600 dark:text-slate-300">
-                          Khi xác nhận hoàn thành và kết thúc theo dõi: nhiệm vụ sẽ ngừng đưa vào hàng đợi phân tích định kỳ, ngừng nhắc hạn tự động và không tự động mở lại (vẫn lưu giữ cho thống kê, tìm kiếm và báo cáo).
+                          Chỉ ghi nhận hoàn thành khi có văn bản hoặc kết quả chứng minh. Sau khi xác nhận, ứng dụng ngừng nhắc hạn; việc vẫn được lưu để thống kê, tìm kiếm và báo cáo.
                         </p>
 
-                        {!canApprove ? (
-                          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/40 text-[12px] text-red-700 dark:text-red-300 flex items-center gap-2">
-                            <ShieldAlert size={16} className="shrink-0" />
-                            <span>
-                              Tài khoản hiện tại không có quyền phê duyệt nghiệp vụ (<code>can_approve_directives = false</code>). Quản trị viên kỹ thuật không mặc nhiên có quyền phê duyệt hoàn thành nhiệm vụ chỉ đạo.
-                            </span>
-                          </div>
+                        {isRunning(task) || isWaitingReview(task) ? (
+                          <button
+                            onClick={() => actions.complete(dossier)}
+                            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-bold flex items-center gap-2"
+                          >
+                            <CheckCircle2 size={15} />
+                            {canApprove ? 'Ghi nhận hoàn thành' : 'Gửi kết quả, chờ xác nhận'}
+                          </button>
                         ) : (
-                          <>
-                            <textarea
-                              rows={3}
-                              value={appraisalText}
-                              onChange={(e) => setAppraisalText(e.target.value)}
-                              placeholder="Nhập ý kiến thẩm định về kết quả và mức độ đầy đủ của minh chứng..."
-                              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[13px]"
-                            />
-                            <button
-                              onClick={handleApproveClose}
-                              disabled={approving}
-                              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-bold flex items-center gap-2"
-                            >
-                              {approving ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
-                              Xác nhận hoàn thành & Kết thúc theo dõi
-                            </button>
-                          </>
+                          <p className="text-[13px] text-slate-600 dark:text-slate-300">Việc chưa giao, tạm dừng hoặc không theo dõi thì chưa ghi nhận hoàn thành được.</p>
                         )}
                       </div>
                     ) : (
@@ -1327,8 +1356,8 @@ export default function DirectiveDetailDrawer({
                           <h4 className="text-[14px] font-black">Nhiệm vụ đã kết thúc theo dõi</h4>
                         </div>
                         <p className="text-[12px] text-slate-600 dark:text-slate-300">
-                          Xác nhận bởi: <strong>{task.verified_user?.full_name || 'Lãnh đạo có thẩm quyền'}</strong> ({fmtDateVn(task.verified_at)}).
-                          Ý kiến thẩm định: {task.appraisal_opinion || 'Đạt yêu cầu'}.
+                          Xác nhận bởi: <strong>{task.confirmed_by_name || task.verified_user?.full_name || '[...]'}</strong>{submittedDate(task) ? `, ngày xong ${fmtDateVn(submittedDate(task))}` : ''}.
+                          {task.appraisal_opinion ? ` Ý kiến thẩm định: ${task.appraisal_opinion}.` : ''}
                         </p>
                         {task.needs_reopen_review && (
                           <div className="p-3 rounded-xl bg-amber-100 dark:bg-amber-900/30 text-[12px] text-amber-900 dark:text-amber-200 flex items-start gap-2">

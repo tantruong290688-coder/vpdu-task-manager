@@ -1,5 +1,6 @@
 import { para, emptyPara, cell, row, table, saveDocx, headerBlock, USABLE_WIDTH } from './docxBuilder';
 import { fmtDateVn, getTodayVnStr } from '../lib/directiveConstants';
+import { describeDue, getAlert, isRunning, isWaitingReview } from '../lib/directiveRules';
 
 const REPORT_TITLES = {
   daily: 'BÁO CÁO NHANH HẰNG NGÀY\nTÌNH HÌNH THỰC HIỆN NHIỆM VỤ CHỈ ĐẠO CỦA ĐẢNG ỦY',
@@ -419,54 +420,35 @@ export function exportUrgeDraftDocx({ task = {}, draftMarkdown = '' } = {}) {
 /**
  * Sinh đoạn tin ngắn gọn, rõ ràng để dán thẳng vào nhóm Zalo Thường trực / Ban Thường vụ / Cơ quan
  */
-export function buildZaloBriefingText(tasks = []) {
+export function buildZaloBriefingText(tasks = [], rules) {
   const today = getTodayVnStr();
-  const [y, m, d] = today.split('-').map(Number);
-  const in2d = new Date(Date.UTC(y, m - 1, d + 2)).toISOString().slice(0, 10);
-
-  const isActive = (t) =>
-    !t.tracking_closed && !['completed_verified', 'closed', 'cancelled', 'replaced'].includes(t.business_status);
-
-  const active = tasks.filter(isActive);
-  const overdue = active.filter((t) => t.due_date && t.due_date < today);
-  const dueToday = active.filter((t) => t.due_date === today);
-  const dueSoon = active.filter((t) => t.due_date && t.due_date > today && t.due_date <= in2d);
-  const pendingReview = tasks.filter((t) => !t.tracking_closed && t.business_status === 'reported_pending_review');
-  const unassigned = active.filter((t) => !t.monitor_specialist_id);
+  const alertOf = (t) => getAlert(t, today, rules);
+  const running = tasks.filter((t) => isRunning(t) || isWaitingReview(t));
+  const late = running.filter((t) => alertOf(t).tone === 'late').sort((a, b) => alertOf(b).days - alertOf(a).days);
+  const soon = running.filter((t) => alertOf(t).tone === 'soon').sort((a, b) => a.due_date.localeCompare(b.due_date));
+  const review = running.filter(isWaitingReview);
 
   const lines = [
-    `📌 BẢN TIN NHANH THEO DÕI NHIỆM VỤ CHỈ ĐẠO ĐẢNG ỦY XÃ TRÀ BỒNG`,
-    `📅 Ngày: ${fmtDateVn(today)}`,
-    `━━━━━━━━━━━━━━━━━━`,
-    `• Đang theo dõi: ${active.length} nhiệm vụ`,
-    `• 🔴 Quá hạn: ${overdue.length}`,
-    `• ⏰ Đến hạn hôm nay: ${dueToday.length}`,
-    `• 🟡 Sắp đến hạn (≤2 ngày): ${dueSoon.length}`,
-    `• 🟣 Đã gửi báo cáo chờ kiểm tra: ${pendingReview.length}`,
-    `• 🔵 Chưa giao chuyên viên theo dõi: ${unassigned.length}`,
+    'BẢN TIN THEO DÕI NHIỆM VỤ CHỈ ĐẠO',
+    'Văn phòng Đảng ủy xã Trà Bồng',
+    `Ngày ${fmtDateVn(today)}`,
+    '',
+    `Đang theo dõi: ${running.length} nhiệm vụ`,
+    `Quá hạn: ${late.length}`,
+    `Sắp đến hạn: ${soon.length}`,
+    `Đã nộp kết quả, chờ xác nhận: ${review.length}`,
   ];
+  const section = (title, list, detail) => {
+    if (!list.length) return;
+    lines.push('', title);
+    list.slice(0, 8).forEach((t, i) => lines.push(`${i + 1}. ${t.title}, ${t.lead_agency_name}${detail(t)}`));
+    if (list.length > 8) lines.push(`Còn ${list.length - 8} việc khác, xem trên ứng dụng.`);
+  };
+  const due = (t) => `, hạn ${fmtDateVn(t.due_date)} (${describeDue(t, today, rules).toLowerCase()})`;
+  section('NHIỆM VỤ QUÁ HẠN', late, due);
+  section('NHIỆM VỤ SẮP ĐẾN HẠN', soon, due);
+  section('CHỜ XÁC NHẬN KẾT QUẢ', review, () => '');
 
-  if (overdue.length > 0) {
-    lines.push('', '🔴 CÁC NHIỆM VỤ QUÁ HẠN CẦN ĐÔN ĐỐC GẤP:');
-    overdue.slice(0, 8).forEach((t, i) => {
-      lines.push(`${i + 1}. [${t.task_code}] ${t.title} — ${t.lead_agency_name} (Hạn: ${fmtDateVn(t.due_date)})`);
-    });
-  }
-
-  if (dueToday.length > 0 || dueSoon.length > 0) {
-    lines.push('', '⏰ ĐẾN HẠN HÔM NAY & TRONG 02 NGÀY TỚI:');
-    [...dueToday, ...dueSoon].slice(0, 8).forEach((t, i) => {
-      lines.push(`${i + 1}. [${t.task_code}] ${t.title} — ${t.lead_agency_name} (Hạn: ${fmtDateVn(t.due_date)})`);
-    });
-  }
-
-  if (pendingReview.length > 0) {
-    lines.push('', '🟣 BÁO CÁO ĐÃ GỬI CHỜ VĂN PHÒNG KIỂM TRA:');
-    pendingReview.slice(0, 5).forEach((t, i) => {
-      lines.push(`${i + 1}. [${t.task_code}] ${t.lead_agency_name}: ${t.title}`);
-    });
-  }
-
-  lines.push('', '🔗 Xem chi tiết trên hệ thống: https://quantrivpdutrabong.vercel.app/directives');
+  lines.push('', 'Xem chi tiết: https://quantrivpdutrabong.vercel.app/directives');
   return lines.join('\n');
 }

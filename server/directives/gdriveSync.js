@@ -235,22 +235,26 @@ export async function syncGoogleDriveSourceFolder({ auth, payload }) {
   }
 
   const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-  const fields = encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,md5Checksum)');
-  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&pageSize=50&supportsAllDrives=true&includeItemsFromAllDrives=true${
+  const fields = encodeURIComponent('nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,md5Checksum)');
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${
     !accessToken && apiKey ? `&key=${encodeURIComponent(apiKey)}` : ''
   }`;
 
   const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
-  const response = await fetch(url, { headers });
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(
-      `Không thể đọc thư mục Google Drive (HTTP ${response.status}). Kiểm tra Google Drive API đã bật và quyền chia sẻ thư mục (${folderId}). Chi tiết: ${errText.slice(0, 220)}`
-    );
-  }
-
-  const json = await response.json();
-  const files = Array.isArray(json.files) ? json.files : [];
+  const files = [];
+  let pageToken = '';
+  do {
+    const response = await fetch(pageToken ? `${url}&pageToken=${encodeURIComponent(pageToken)}` : url, { headers });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `Không thể đọc thư mục Google Drive (HTTP ${response.status}). Kiểm tra Google Drive API đã bật và quyền chia sẻ thư mục (${folderId}). Chi tiết: ${errText.slice(0, 220)}`
+      );
+    }
+    const json = await response.json();
+    files.push(...(Array.isArray(json.files) ? json.files : []));
+    pageToken = json.nextPageToken || '';
+  } while (pageToken && files.length < 1000);
 
   let synced = 0;
   let skipped = 0;

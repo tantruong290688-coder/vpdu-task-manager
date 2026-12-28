@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
 import { getTodayVnStr } from '../lib/directiveConstants';
+import { dateOnly, matchesFilter, normalizeRules } from '../lib/directiveRules';
 
 const EMPTY_DIRECTIVE_STATS = {
   total: 0,
@@ -33,7 +34,8 @@ async function fetchDirectiveDashboardStats({ startDate = null, endDate = null }
     // Fallback JS calculation (if RPC not yet installed or schema check)
     let q = supabase
       .from('directive_tasks')
-      .select('id, lead_agency_name, issuing_body, due_date, business_status, tracking_closed, monitor_specialist_id, difficulties, completed_at, verified_at, assigned_date');
+      .select('id, lead_agency_name, issuing_body, due_date, business_status, tracking_closed, monitor_specialist_id, difficulties, completed_at, verified_at, assigned_date')
+      .not('business_status', 'in', '("pending_confirm","cancelled","replaced")');
     if (startDate) q = q.gte('assigned_date', startDate);
     if (endDate) q = q.lte('assigned_date', endDate);
     const { data: rows, error: tblErr } = await q;
@@ -84,7 +86,7 @@ async function fetchDirectiveDashboardStats({ startDate = null, endDate = null }
       needsSupplement: tasks.filter((t) => !t.tracking_closed && t.business_status === 'needs_supplement').length,
       unassignedSpecialist: tasks.filter((t) => isActive(t) && !t.monitor_specialist_id).length,
       hasDifficulties: tasks.filter((t) => isActive(t) && t.difficulties?.trim()).length,
-      completedOnTime: tasks.filter((t) => isDone(t) && t.due_date && (t.completed_at || t.verified_at || today).slice(0, 10) <= t.due_date).length,
+      completedOnTime: tasks.filter((t) => isDone(t) && t.due_date && (dateOnly(t.completed_at || t.verified_at) || today) <= t.due_date).length,
       pendingDocuments: pendingDocs || 0,
       byAgency: Object.values(byAgencyMap).sort((a, b) => b.total - a.total).slice(0, 12),
       byIssuer: Object.values(byIssuerMap).sort((a, b) => b.total - a.total),
@@ -138,7 +140,7 @@ export function useDirectiveTasks(filters = {}) {
           office_leader:profiles!directive_tasks_office_leader_id_fkey(id, full_name, position),
           source_document:directive_documents!directive_tasks_source_document_id_fkey(id, doc_code, title, issued_date, storage_url),
           directive_reports(id, report_number, report_date, review_status, ai_assessment),
-          directive_evidences(id, title, verification_status),
+          directive_evidences(*),
           directive_task_internal_links(id, internal_task_id, specialist_id, link_type)
         `)
         .order('tracking_closed', { ascending: true })
@@ -156,40 +158,9 @@ export function useDirectiveTasks(filters = {}) {
       if (error) throw error;
       let list = data || [];
 
-      const today = getTodayVnStr();
-      const [y, m, d] = today.split('-').map(Number);
-      const in2d = new Date(Date.UTC(y, m - 1, d + 2)).toISOString().slice(0, 10);
-
       if (filters.quickFilter) {
-        const isActive = (t) => !t.tracking_closed && !['completed_verified', 'closed', 'cancelled', 'replaced'].includes(t.business_status);
-        switch (filters.quickFilter) {
-          case 'overdue':
-            list = list.filter((t) => isActive(t) && t.due_date && t.due_date < today);
-            break;
-          case 'due_today':
-            list = list.filter((t) => isActive(t) && t.due_date === today);
-            break;
-          case 'due_soon':
-            list = list.filter((t) => isActive(t) && t.due_date && t.due_date >= today && t.due_date <= in2d);
-            break;
-          case 'pending_review':
-            list = list.filter((t) => !t.tracking_closed && t.business_status === 'reported_pending_review');
-            break;
-          case 'needs_supplement':
-            list = list.filter((t) => !t.tracking_closed && t.business_status === 'needs_supplement');
-            break;
-          case 'unassigned':
-            list = list.filter((t) => isActive(t) && !t.monitor_specialist_id);
-            break;
-          case 'difficulties':
-            list = list.filter((t) => isActive(t) && t.difficulties?.trim());
-            break;
-          case 'closed':
-            list = list.filter((t) => t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status));
-            break;
-          default:
-            break;
-        }
+        const today = getTodayVnStr();
+        list = list.filter((t) => matchesFilter(t, filters.quickFilter, today));
       }
 
       if (filters.keyword?.trim()) {
@@ -231,7 +202,7 @@ export function useDirectiveDocuments() {
         .from('directive_documents')
         .select('*, uploader:profiles!directive_documents_uploaded_by_fkey(id, full_name)')
         .order('created_at', { ascending: false })
-        .limit(150);
+        .limit(1000);
       if (error) throw error;
       // Ẩn các văn bản đã xóa mềm (trong thùng rác) khỏi kho vận hành bình thường
       return (data || []).filter((d) => !d.is_deleted && d.storage_status !== 'trashed');
@@ -294,5 +265,55 @@ export function useOfficeProfiles() {
       return data || [];
     },
     staleTime: 60000,
+  });
+}
+
+function useDirectiveSetting(key, select) {
+  return useQuery({
+    queryKey: ['directive-setting', key],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('directive_system_settings')
+        .select('value')
+        .eq('key', key)
+        .maybeSingle();
+      if (error) throw error;
+      return data?.value || {};
+    },
+    select,
+    staleTime: 60000,
+  });
+}
+
+/** Ngày nghỉ và ngưỡng cảnh báo; chưa cấu hình thì dùng mặc định */
+export const useTrackingRules = () => useDirectiveSetting('tracking_rules', normalizeRules);
+
+/** Danh mục chủ trương Trung ương, tỉnh cần xã triển khai */
+const selectChains = (v) => (Array.isArray(v.items) ? v.items : []);
+export const useDirectiveChains = () => useDirectiveSetting('directive_chains', selectChains);
+
+/** Lần đôn đốc gần nhất của từng việc: { [taskId]: { date, level } } */
+const latestByTask = (rows) => {
+  const map = {};
+  for (const r of rows) {
+    if (!map[r.directive_task_id]) map[r.directive_task_id] = { date: r.reminder_date, level: r.urge_level || 0 };
+  }
+  return map;
+};
+export function useDirectiveUrges() {
+  return useQuery({
+    queryKey: ['directive-urges'],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('directive_reminders')
+        .select('*')
+        .eq('reminder_type', 'manual_urge')
+        .order('sent_at', { ascending: false })
+        .limit(1000);
+      if (error) throw error;
+      return data || [];
+    },
+    select: latestByTask,
+    staleTime: 10000,
   });
 }

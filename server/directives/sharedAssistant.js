@@ -109,7 +109,7 @@ async function loadScopedWorkspaceData(auth) {
   // Tính toán số liệu thực tế bằng code (100% chính xác từ CSDL)
   const openInternal = internalTasks.filter((t) => t.status !== 'completed');
   const openDirectives = directiveTasks.filter(
-    (d) => !d.tracking_closed && !['cancelled', 'replaced', 'completed_verified', 'closed'].includes(d.business_status)
+    (d) => !d.tracking_closed && !['pending_confirm', 'cancelled', 'replaced', 'completed_verified', 'closed'].includes(d.business_status)
   );
 
   const reportByTask = new Map();

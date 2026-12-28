@@ -2,7 +2,7 @@ import { callGemini } from './geminiClient.js';
 import { getVietnamDateInfo, addDaysToDateStr } from './security.js';
 
 const CLOSED_STATUSES = new Set(['completed_verified', 'closed']);
-const INACTIVE_STATUSES = new Set(['cancelled', 'replaced']);
+const INACTIVE_STATUSES = new Set(['pending_confirm', 'cancelled', 'replaced']);
 
 /**
  * Báo cáo điều hành tự động 100% lấy từ dữ liệu thực tế CSDL (Mục 10).
@@ -55,7 +55,8 @@ export async function generateExecutiveReport({ auth, payload }) {
 
   const { data: tasksRaw, error } = await q;
   if (error) throw new Error('Lỗi truy vấn báo cáo: ' + error.message);
-  const tasks = tasksRaw || [];
+  // Việc mới bóc tách, chưa duyệt giao thì chưa tính vào báo cáo
+  const tasks = (tasksRaw || []).filter((t) => t.business_status !== 'pending_confirm');
   const taskIds = tasks.map((t) => t.id);
 
   // Nạp báo cáo kết quả, nhắc việc đôn đốc và liên kết nhiệm vụ nội bộ

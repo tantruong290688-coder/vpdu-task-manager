@@ -2,11 +2,13 @@ import { supabase } from '../lib/supabase';
 import { uploadFileToExternalStorage, deleteFileFromExternalStorage } from '../lib/externalStorage';
 import { createNotification } from '../hooks/useNotifications';
 import { writeLog } from '../lib/logger';
+import { UNKNOWN_AGENCY, docNumberKey, findDocumentByNumber, fmtDate } from '../lib/directiveRules';
 import {
   buildLinkedInternalTaskDefaults,
   checkClientDocumentSecurity,
   computeClientSha256,
   extractTextFromFile,
+  getTodayVnStr,
   readFileAsBase64,
 } from '../lib/directiveConstants';
 
@@ -150,6 +152,23 @@ export async function intakeDirectiveDocument({
     };
   }
 
+  // Chống trùng theo số, ký hiệu văn bản (cùng năm ban hành)
+  if (docNumberKey(docCode)) {
+    const { data: numbered } = await supabase
+      .from('directive_documents')
+      .select('id, doc_code, title, issued_date, ai_status, doc_classification, storage_url')
+      .not('doc_code', 'is', null)
+      .eq('is_deleted', false);
+    const sameNumber = findDocumentByNumber(numbered || [], docCode, issuedDate);
+    if (sameNumber) {
+      return {
+        document: sameNumber,
+        isDuplicate: true,
+        message: `Văn bản số ${sameNumber.doc_code} đã có trong kho. Không tạo bản sao trùng lặp.`,
+      };
+    }
+  }
+
   // Tải tệp lên private storage hiện có (chỉ khi là tệp phi mật)
   let storageUrl = null;
   let storagePath = null;
@@ -228,6 +247,13 @@ export async function syncGdriveDocuments(folderId = '', defaultCategory = 'chi_
   return callDirectiveAiApi('directive_gdrive_sync', { folderId, defaultCategory });
 }
 
+/** Cập nhật cấp ban hành, chủ trương của văn bản */
+export async function updateDirectiveDocument(id, patch) {
+  const { data, error } = await supabase.from('directive_documents').update(patch).eq('id', id).select('id').single();
+  if (error) throw error;
+  return data;
+}
+
 /**
  * Xóa văn bản khỏi Kho văn bản nguồn:
  * - Xóa tệp vật lý trên R2/MinIO nếu là tệp tải lên trực tiếp (KHÔNG xóa tệp gốc trên Google Drive).
@@ -279,6 +305,14 @@ export async function deleteDirectiveDocument({ doc, profile }) {
 }
 
 // ── 3. SỔ THEO DÕI NHIỆM VỤ CHỈ ĐẠO ─────────────────────────────
+// Các trường bổ sung từ migration 053, chỉ ghi khi có giá trị
+const LEDGER_FIELDS = [
+  'directive_source', 'task_kind', 'priority', 'field_area', 'due_text',
+  'confirm_points', 'suggestion', 'extra_citations', 'approved_on',
+];
+const pickLedgerFields = (payload) =>
+  Object.fromEntries(LEDGER_FIELDS.filter((k) => payload[k] !== undefined).map((k) => [k, payload[k]]));
+
 export async function createDirectiveTask(payload, profile) {
   const { data, error } = await supabase
     .from('directive_tasks')
@@ -310,6 +344,7 @@ export async function createDirectiveTask(payload, profile) {
       difficulties: payload.difficulties || null,
       proposed_solution: payload.proposed_solution || null,
       created_by: profile?.id || null,
+      ...pickLedgerFields(payload),
     })
     .select('*')
     .single();
@@ -528,6 +563,286 @@ export async function syncLinkedInternalTaskContent({ directiveTask, internalTas
   return data;
 }
 
+// ── 3b. DUYỆT, CẬP NHẬT, HOÀN THÀNH, ĐÔN ĐỐC ────────────────────
+async function logDirectiveAction({ task, actionType, summary, profile, after = null }) {
+  await supabase.from('directive_audit_logs').insert({
+    directive_task_id: task.id,
+    actor_id: profile?.id || null,
+    actor_name: profile?.full_name || profile?.email || 'Người dùng',
+    actor_role: profile?.role || 'user',
+    action_type: actionType,
+    summary,
+    after_data: after,
+  });
+}
+
+/** Chuyển đề xuất giao việc mới do AI bóc tách thành dòng nhiệm vụ (chưa lưu) để duyệt như các việc khác */
+export function proposalToDraftTask(proposal, agencies = []) {
+  const d = proposal.proposed_data || {};
+  const name = String(d.lead_agency_name || '').trim();
+  const agency =
+    agencies.find((a) => a.id === d.lead_agency_id) ||
+    agencies.find((a) => name && [a.name, a.short_name].some((n) => n && n.toLowerCase() === name.toLowerCase()));
+  return {
+    title: d.title || 'Nhiệm vụ từ văn bản nguồn',
+    content: d.content || d.title || '',
+    issuing_body: d.issuing_body || 'Đảng ủy',
+    source_document_id: proposal.document_id,
+    source_doc_number: proposal.document?.doc_code || null,
+    source_doc_date: proposal.document?.issued_date || null,
+    source_citation: proposal.citation_quote || null,
+    source_page_section: proposal.citation_location || null,
+    lead_agency_id: agency?.id || null,
+    lead_agency_name: agency?.name || name || UNKNOWN_AGENCY,
+    coordinating_agency_names: Array.isArray(d.coordinating_agency_names) ? d.coordinating_agency_names : [],
+    supervising_leader_name: d.supervising_leader_name || null,
+    due_date: d.due_date || null,
+    required_product: d.required_product || null,
+    required_indicators: Array.isArray(d.required_indicators) ? d.required_indicators : [],
+    assigned_date: proposal.document?.issued_date || getTodayVnStr(),
+    business_status: 'pending_confirm',
+    suggestion: proposal.rationale || null,
+  };
+}
+
+/** Lưu đề xuất AI thành nhiệm vụ chờ duyệt, đánh dấu đề xuất đã áp dụng */
+export async function createTaskFromProposal({ proposal, draft, profile }) {
+  const task = await createDirectiveTask(draft, profile);
+  const { error } = await supabase
+    .from('directive_ai_proposals')
+    .update({
+      status: 'applied',
+      target_directive_task_id: task.id,
+      reviewed_by: profile?.id || null,
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq('id', proposal.id);
+  if (error) throw error;
+  await supabase.from('directive_documents').update({ ai_status: 'confirmed' }).eq('id', proposal.document_id);
+  return task;
+}
+
+/** Duyệt một việc: giao cơ quan chủ trì và đưa vào theo dõi */
+export async function approveDirectiveTask({ task, fields, profile }) {
+  const { monitor_specialist_id: specialistId, ...rest } = fields;
+  const data = await updateDirectiveTask(task.id, {
+    ...rest,
+    business_status: 'assigned',
+    approved_on: getTodayVnStr(),
+    original_due_date: rest.due_date || null,
+    stop_reason: null,
+  });
+  if (specialistId && specialistId !== task.monitor_specialist_id) {
+    await assignSpecialistWithInternalTask({
+      directiveTask: data,
+      specialistId,
+      createInternalTask: false,
+      profile,
+    });
+  }
+  return data;
+}
+
+/** Trả việc về như trước khi bấm duyệt hoặc bỏ theo dõi */
+export async function undoDirectiveReview(task) {
+  return updateDirectiveTask(task.id, {
+    lead_agency_id: task.lead_agency_id || null,
+    lead_agency_name: task.lead_agency_name,
+    due_date: task.due_date || null,
+    original_due_date: task.original_due_date || null,
+    required_product: task.required_product || null,
+    task_kind: task.task_kind || 'co_han',
+    monitor_specialist_id: task.monitor_specialist_id || null,
+    business_status: 'pending_confirm',
+    approved_on: null,
+    stop_reason: null,
+  });
+}
+
+/** Không theo dõi hoặc dừng thực hiện, bắt buộc có lý do */
+export async function stopDirectiveTask({ task, reason, profile }) {
+  if (!reason?.trim()) throw new Error('Cần chọn hoặc ghi lý do.');
+  const data = await updateDirectiveTask(task.id, {
+    business_status: 'cancelled',
+    is_paused: false,
+    stop_reason: reason.trim(),
+  });
+  await logDirectiveAction({ task, actionType: 'stop_tracking', summary: `Không theo dõi [${task.task_code}]: ${reason.trim()}`, profile });
+  return data;
+}
+
+/** Tạm dừng hoặc tiếp tục thực hiện */
+export async function pauseDirectiveTask({ task, paused, reason = '', profile }) {
+  if (paused && !reason.trim()) throw new Error('Cần ghi lý do tạm dừng.');
+  const data = await updateDirectiveTask(task.id, { is_paused: paused, stop_reason: paused ? reason.trim() : null });
+  await logDirectiveAction({
+    task,
+    actionType: paused ? 'pause_task' : 'resume_task',
+    summary: paused ? `Tạm dừng [${task.task_code}]: ${reason.trim()}` : `Tiếp tục thực hiện [${task.task_code}]`,
+    profile,
+  });
+  return data;
+}
+
+/** Ghi tiến độ theo báo cáo của cơ quan */
+export async function saveDirectiveProgress({ task, progress, note, delayReason, reportDate, profile }) {
+  const patch = { progress: Number(progress) };
+  if (task.business_status === 'assigned') patch.business_status = 'in_progress';
+  if (note) patch.latest_result_summary = note;
+  if (delayReason !== undefined) patch.delay_reason = delayReason || null;
+  const data = await updateDirectiveTask(task.id, patch);
+  await logDirectiveAction({
+    task,
+    actionType: 'progress_update',
+    summary: `Tiến độ ${progress}% (cơ quan báo ngày ${fmtDate(reportDate || getTodayVnStr())})${note ? `: ${note}` : ''}`,
+    after: { progress: Number(progress), report_date: reportDate || getTodayVnStr(), note: note || null },
+    profile,
+  });
+  return data;
+}
+
+// Bấm lại sau khi lỗi mạng không tạo thêm minh chứng trùng tên
+async function ensureEvidence({ task, evidence, profile }) {
+  const { data: current, error } = await supabase
+    .from('directive_evidences')
+    .select('id, title')
+    .eq('directive_task_id', task.id);
+  if (error) throw error;
+  const title = (evidence?.title || '').trim();
+  if (!title) {
+    if (!current?.length) throw new Error('Chưa có văn bản hoặc kết quả chứng minh nên chưa ghi nhận hoàn thành.');
+    return;
+  }
+  if (current?.some((e) => e.title.trim().toLowerCase() === title.toLowerCase())) return;
+  await addDirectiveEvidence({
+    directiveTaskId: task.id,
+    title,
+    link: evidence.link || '',
+    file: evidence.file || null,
+    evidenceDate: evidence.date || undefined,
+    profile,
+  });
+}
+
+/** Cơ quan đã nộp kết quả, chờ người có thẩm quyền xác nhận */
+export async function submitDirectiveResult({ task, evidence, submittedOn, fields = {}, profile }) {
+  await ensureEvidence({ task, evidence, profile });
+  return updateDirectiveTask(task.id, {
+    ...fields,
+    business_status: 'reported_pending_review',
+    submitted_on: submittedOn,
+    approved_on: task.approved_on || getTodayVnStr(),
+  });
+}
+
+/**
+ * Xác nhận hoàn thành: bắt buộc có minh chứng, ngày xong, người xác nhận (cơ sở dữ liệu kiểm tra lại).
+ * Việc thường xuyên có thể đặt ngày kiểm tra kỳ tới, khi đó tiếp tục theo dõi.
+ */
+export async function completeDirectiveTask({
+  task, evidence, submittedOn, confirmer, delayReason = '', delayKind = '', nextCheckDate = '', fields = {}, profile,
+}) {
+  if (!submittedOn) throw new Error('Cần ghi ngày xong.');
+  if (!confirmer?.trim()) throw new Error('Cần ghi người xác nhận.');
+  await ensureEvidence({ task, evidence, profile });
+
+  if (nextCheckDate) {
+    const data = await updateDirectiveTask(task.id, {
+      ...fields,
+      business_status: 'in_progress',
+      progress: 0,
+      due_date: nextCheckDate,
+      original_due_date: nextCheckDate,
+      submitted_on: null,
+      delay_reason: null,
+      approved_on: task.approved_on || getTodayVnStr(),
+    });
+    await logDirectiveAction({
+      task,
+      actionType: 'confirm_period',
+      summary: `Xác nhận kết quả kỳ này (${confirmer.trim()}); kiểm tra lại ngày ${fmtDate(nextCheckDate)}`,
+      profile,
+    });
+    return data;
+  }
+
+  const now = new Date().toISOString();
+  const data = await updateDirectiveTask(task.id, {
+    ...fields,
+    business_status: 'closed',
+    tracking_closed: true,
+    is_paused: false,
+    progress: 100,
+    approved_on: task.approved_on || getTodayVnStr(),
+    submitted_on: submittedOn,
+    completed_at: `${submittedOn}T12:00:00+07:00`,
+    confirmed_by_name: confirmer.trim(),
+    delay_reason: delayReason || null,
+    delay_kind: delayKind || null,
+    stop_reason: null,
+    verified_by: profile?.id || null,
+    verified_at: now,
+    closed_at: now,
+  });
+  // Báo cáo đang chờ kiểm tra coi như đã được chấp nhận cùng lúc
+  await supabase
+    .from('directive_reports')
+    .update({ review_status: 'approved', reviewer_id: profile?.id || null, reviewed_at: now })
+    .eq('directive_task_id', task.id)
+    .eq('review_status', 'pending_review');
+  return data;
+}
+
+/** Trả lại để cơ quan bổ sung */
+export async function returnDirectiveResult({ task, reason, profile }) {
+  if (!reason?.trim()) throw new Error('Cần ghi lý do trả lại.');
+  const data = await updateDirectiveTask(task.id, {
+    business_status: 'needs_supplement',
+    submitted_on: null,
+    appraisal_opinion: reason.trim(),
+  });
+  await supabase
+    .from('directive_reports')
+    .update({
+      review_status: 'needs_supplement',
+      reviewer_id: profile?.id || null,
+      reviewer_notes: reason.trim(),
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq('directive_task_id', task.id)
+    .eq('review_status', 'pending_review');
+  await logDirectiveAction({ task, actionType: 'return_result', summary: `Trả lại để bổ sung: ${reason.trim()}`, profile });
+  return data;
+}
+
+/** Ghi lại việc đã đôn đốc (ứng dụng không tự gửi văn bản, tin nhắn) */
+export async function recordDirectiveUrge({ tasks, level, agency, content, profile }) {
+  const now = new Date().toISOString();
+  const today = getTodayVnStr();
+  const { error } = await supabase.from('directive_reminders').insert(
+    tasks.map((t) => ({
+      directive_task_id: t.id,
+      reminder_type: 'manual_urge',
+      reminder_date: today,
+      recipient_role: 'agency',
+      channel: 'manual_office_queue',
+      needs_manual_office_urge: false,
+      title: `Đôn đốc ${agency}`,
+      message: content,
+      status: 'processed',
+      processed_by: profile?.id || null,
+      processed_at: now,
+      urge_level: level,
+    }))
+  );
+  if (error) throw error;
+  await supabase
+    .from('directive_reminders')
+    .update({ status: 'processed', processed_by: profile?.id || null, processed_at: now })
+    .in('directive_task_id', tasks.map((t) => t.id))
+    .eq('status', 'queued_for_office');
+}
+
 // ── 4. XÁC NHẬN ĐỀ XUẤT AI (MỤC 5 & 6) ───────────────────────────
 export async function confirmAiProposal({ proposal, editedData = null, profile }) {
   const data = editedData || proposal.proposed_data || {};
@@ -729,6 +1044,8 @@ export async function addDirectiveEvidence({
   description = '',
   securityLevel = 'noi_bo',
   file = null,
+  link = '',
+  evidenceDate = undefined,
   profile,
 }) {
   const sec = checkClientDocumentSecurity({
@@ -740,7 +1057,7 @@ export async function addDirectiveEvidence({
     throw new Error(sec.reason);
   }
 
-  let storageUrl = null;
+  let storageUrl = link || null;
   let storagePath = null;
   let storageBucket = null;
   let sha256 = null;
@@ -775,6 +1092,7 @@ export async function addDirectiveEvidence({
       content_sha256: sha256,
       security_level: securityLevel,
       uploaded_by: profile?.id || null,
+      ...(evidenceDate ? { evidence_date: evidenceDate } : {}),
     })
     .select('*')
     .single();
@@ -861,29 +1179,6 @@ export async function reviewDirectiveReport({ reportId, directiveTaskId, reviewS
 }
 
 /**
- * Xác nhận hoàn thành & kết thúc theo dõi (chỉ người có can_approve_directives — kiểm tra cả DB trigger!)
- */
-export async function approveAndCloseDirectiveTask({ directiveTaskId, appraisalOpinion, closeTracking = true, profile }) {
-  const { data, error } = await supabase
-    .from('directive_tasks')
-    .update({
-      business_status: closeTracking ? 'closed' : 'completed_verified',
-      tracking_closed: Boolean(closeTracking),
-      progress: 100,
-      appraisal_opinion: appraisalOpinion || 'Đã kiểm tra báo cáo và đầy đủ tài liệu minh chứng.',
-      completed_at: new Date().toISOString(),
-      verified_by: profile?.id || null,
-      verified_at: new Date().toISOString(),
-      closed_at: closeTracking ? new Date().toISOString() : null,
-    })
-    .eq('id', directiveTaskId)
-    .select('*')
-    .single();
-  if (error) throw error;
-  return data;
-}
-
-/**
  * Mở lại nhiệm vụ đã kết thúc theo dõi (bắt buộc người có thẩm quyền + lý do mở lại!)
  */
 export async function reopenDirectiveTask({ directiveTaskId, reopenReason, profile }) {
@@ -899,6 +1194,12 @@ export async function reopenDirectiveTask({ directiveTaskId, reopenReason, profi
       reopened_by: profile?.id || null,
       reopened_at: new Date().toISOString(),
       needs_reopen_review: false,
+      progress: 75,
+      submitted_on: null,
+      completed_at: null,
+      verified_by: null,
+      verified_at: null,
+      closed_at: null,
     })
     .eq('id', directiveTaskId)
     .select('*')

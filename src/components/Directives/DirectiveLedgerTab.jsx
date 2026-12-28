@@ -16,7 +16,7 @@ import {
 } from '../../lib/directiveConstants';
 
 const QUICK_FILTERS = [
-  { id: '', label: 'Tất cả' },
+  { id: 'all', label: 'Tất cả' },
   { id: 'overdue', label: 'Quá hạn' },
   { id: 'due_today', label: 'Hạn hôm nay' },
   { id: 'due_soon', label: 'Sắp hạn (≤2 ngày)' },

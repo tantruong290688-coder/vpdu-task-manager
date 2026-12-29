@@ -150,6 +150,18 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
     }
   }
 
+  // Không có nội dung thì dừng: phân tích chỉ dựa vào tên văn bản sẽ tạo đề xuất không có căn cứ
+  if (!effectiveFileData && !effectiveText.trim()) {
+    const reason =
+      existingDoc?.source_type === 'gdrive'
+        ? 'Chưa đọc được tệp trên Google Drive (tệp có thể đã bị xóa, nằm trong thùng rác, chưa chia sẻ cho ứng dụng hoặc lớn hơn 8 MB). Chưa phân tích.'
+        : 'Chưa có nội dung văn bản. Tải tệp lên hoặc dán nội dung rồi phân tích lại.';
+    if (existingDoc) {
+      await db.from('directive_documents').update({ ai_error: reason }).eq('id', existingDoc.id);
+    }
+    throw new Error(reason);
+  }
+
   // 3. TÍNH SHA-256 + CHỮ KÝ CHUẨN HÓA ĐỂ CHỐNG TRÙNG LẶP & GHI NHỚ PHÂN TÍCH
   const { contentSha256, normalizedSignature } = computeDocumentFingerprint({
     docCode: effectiveDocCode,

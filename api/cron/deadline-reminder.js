@@ -6,6 +6,9 @@
 import { createClient } from '@supabase/supabase-js';
 import webpush from 'web-push';
 import { runDirectiveMonitor } from '../../server/directives/cronMonitor.js';
+import { runDriveAutoPipeline, buildSystemAuthContext } from '../../server/directives/autoPipeline.js';
+
+/* global process */
 
 function getServiceClient() {
   const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -149,7 +152,29 @@ export default async function handler(req, res) {
       }
     }
 
-    // 3. Chạy tác vụ rà soát & đôn đốc tự động phân hệ Nhiệm vụ chỉ đạo (Mục 9)
+    // 3. Quy trình AI Nhiệm vụ chỉ đạo — Bước 1 & 2: tự động đồng bộ Google Drive nguồn + AI phân tích (nếu đã bật)
+    let driveResult = null;
+    try {
+      const { data: driveRow } = await db
+        .from('directive_system_settings')
+        .select('value')
+        .eq('key', 'gdrive_source')
+        .maybeSingle();
+      const driveCfg = driveRow?.value || {};
+      if (driveCfg.folder_id && driveCfg.enabled !== false && driveCfg.auto_sync !== false) {
+        driveResult = await runDriveAutoPipeline({
+          auth: buildSystemAuthContext(db),
+          payload: { maxAutoAnalyze: 4 },
+        });
+      } else {
+        driveResult = { skipped: true, reason: 'Chưa cấu hình hoặc đã tắt tự động đồng bộ Google Drive.' };
+      }
+    } catch (driveErr) {
+      console.error('[cron/deadline-reminder:drive]', driveErr.message);
+      driveResult = { success: false, error: driveErr.message };
+    }
+
+    // 4. Bước 3: Chạy tác vụ rà soát & đôn đốc tự động phân hệ Nhiệm vụ chỉ đạo (Mục 9)
     let directiveResult = null;
     try {
       directiveResult = await runDirectiveMonitor({ db, sendPushToUser });
@@ -164,6 +189,7 @@ export default async function handler(req, res) {
       overdue:  (overdueTasks  || []).length,
       notifications: notifCount,
       directiveMonitor: directiveResult,
+      directiveDrive: driveResult,
     });
   } catch (e) {
     console.error('[cron/deadline-reminder]', e.message);

@@ -540,6 +540,16 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
       .eq('id', proposal.document_id)
       .single();
 
+    const missingLead = !String(data.lead_agency_name || '').trim() || /chưa xác định/i.test(String(data.lead_agency_name || ''));
+    const missingDue = !data.due_date;
+    const needsClarify = Boolean(data.needs_clarification) || missingLead || missingDue;
+    const clarifyParts = [];
+    if (missingLead) clarifyParts.push('chưa rõ cơ quan chủ trì');
+    if (missingDue) clarifyParts.push('chưa rõ thời hạn hoàn thành');
+    const clarifyLine = needsClarify
+      ? `[Cần tham mưu làm rõ: ${clarifyParts.join(', ')}] ${data.clarification_note || 'Đề nghị Văn phòng Đảng ủy tham mưu cấp có thẩm quyền xem xét, chỉ đạo cụ thể.'}`
+      : null;
+
     const created = await createDirectiveTask(
       {
         title: data.title || 'Nhiệm vụ chỉ đạo từ văn bản nguồn',
@@ -551,13 +561,14 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
         source_citation: proposal.citation_quote || null,
         source_page_section: proposal.citation_location || null,
         lead_agency_id: data.lead_agency_id || null,
-        lead_agency_name: data.lead_agency_name || 'Chưa xác định cơ quan chủ trì',
+        lead_agency_name: missingLead ? 'Chưa xác định cơ quan chủ trì' : data.lead_agency_name,
         coordinating_agency_names: Array.isArray(data.coordinating_agency_names) ? data.coordinating_agency_names : [],
         supervising_leader_name: data.supervising_leader_name || null,
         due_date: data.due_date || null,
         required_product: data.required_product || null,
         required_indicators: Array.isArray(data.required_indicators) ? data.required_indicators : [],
-        business_status: 'assigned',
+        business_status: missingLead ? 'pending_confirm' : 'assigned',
+        followup_notes: clarifyLine,
       },
       profile
     );
@@ -579,15 +590,74 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
       followup_notes: `[Nhắc lại từ văn bản] ${proposal.citation_quote || data.content || ''}`,
     });
   } else if (proposal.proposal_type === 'attach_report' && appliedTaskId) {
-    await supabase.from('directive_reports').insert({
-      directive_task_id: appliedTaskId,
-      document_id: proposal.document_id,
-      agency_name: data.lead_agency_name || null,
-      summary: data.report_summary || data.content || proposal.citation_quote || 'Báo cáo kết quả từ văn bản đầu vào',
-      review_status: 'pending_review',
-      submitted_by: profile?.id || null,
+    const { data: doc } = await supabase
+      .from('directive_documents')
+      .select('id, doc_code, issued_date, title, file_name, file_size, mime_type, storage_bucket, storage_path, storage_url, content_sha256, security_level, extracted_text')
+      .eq('id', proposal.document_id)
+      .maybeSingle();
+
+    const summaryText =
+      data.report_summary || data.content || proposal.citation_quote || doc?.title || 'Báo cáo kết quả từ văn bản nguồn';
+
+    const { data: createdReport } = await supabase
+      .from('directive_reports')
+      .insert({
+        directive_task_id: appliedTaskId,
+        document_id: proposal.document_id,
+        agency_name: data.lead_agency_name || null,
+        report_number: doc?.doc_code || null,
+        report_date: doc?.issued_date || new Date().toISOString().slice(0, 10),
+        summary: summaryText,
+        review_status: 'pending_review',
+        submitted_by: profile?.id || null,
+      })
+      .select('id')
+      .single();
+
+    // Bước 4: Tự động liên kết tài liệu minh chứng với nhiệm vụ
+    if (doc) {
+      await supabase.from('directive_evidences').insert({
+        directive_task_id: appliedTaskId,
+        report_id: createdReport?.id || null,
+        document_id: proposal.document_id,
+        title: doc.title || 'Tài liệu báo cáo & minh chứng',
+        description: proposal.citation_quote || null,
+        file_name: doc.file_name || null,
+        file_size: doc.file_size || null,
+        mime_type: doc.mime_type || null,
+        storage_bucket: doc.storage_bucket || null,
+        storage_path: doc.storage_path || null,
+        storage_url: doc.storage_url || null,
+        content_sha256: doc.content_sha256 || null,
+        security_level: doc.security_level || 'noi_bo',
+        uploaded_by: profile?.id || null,
+      });
+    }
+
+    await updateDirectiveTask(appliedTaskId, {
+      business_status: 'reported_pending_review',
+      latest_result_summary: summaryText,
     });
-    await updateDirectiveTask(appliedTaskId, { business_status: 'reported_pending_review' });
+
+    // Bước 4: Tự động gọi AI đối chiếu sản phẩm đầu ra với nhiệm vụ được giao (nếu phi mật)
+    const isSecretDoc = ['mat', 'toi_mat', 'tuyet_mat'].includes(doc?.security_level);
+    if (createdReport?.id && !isSecretDoc) {
+      try {
+        await compareReportWithAi({
+          reportId: createdReport.id,
+          directiveTaskId: appliedTaskId,
+          documentId: proposal.document_id,
+          reportNumber: doc?.doc_code || '',
+          reportDate: doc?.issued_date || null,
+          agencyName: data.lead_agency_name || '',
+          reportText: doc?.extracted_text || summaryText,
+          securityLevel: doc?.security_level || 'noi_bo',
+          allowAiProcessing: true,
+        });
+      } catch (cmpErr) {
+        console.warn('[confirmAiProposal] Auto AI compare fallback:', cmpErr?.message);
+      }
+    }
   } else if (proposal.proposal_type === 'attach_evidence' && appliedTaskId) {
     const { data: doc } = await supabase
       .from('directive_documents')

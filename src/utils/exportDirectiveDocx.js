@@ -5,6 +5,7 @@ const REPORT_TITLES = {
   daily: 'BÁO CÁO NHANH HẰNG NGÀY\nTÌNH HÌNH THỰC HIỆN NHIỆM VỤ CHỈ ĐẠO CỦA ĐẢNG ỦY',
   weekly: 'BÁO CÁO HẰNG TUẦN\nKẾT QUẢ THỰC HIỆN NHIỆM VỤ CHỈ ĐẠO CỦA ĐẢNG ỦY',
   meeting: 'BÁO CÁO\nTÌNH HÌNH THỰC HIỆN KẾT LUẬN, CHỈ ĐẠO PHỤC VỤ HỌP THƯỜNG TRỰC, BAN THƯỜNG VỤ ĐẢNG ỦY',
+  by_document: 'BÁO CÁO TỔNG HỢP\nKẾT QUẢ THỰC HIỆN THEO TỪNG NGHỊ QUYẾT, VĂN BẢN CHỈ ĐẠO',
   by_agency: 'BÁO CÁO TỔNG HỢP\nKẾT QUẢ THỰC HIỆN NHIỆM VỤ CHỈ ĐẠO THEO CƠ QUAN, ĐƠN VỊ',
   by_specialist: 'BÁO CÁO TỔNG HỢP\nCÔNG TÁC THEO DÕI, ĐÔN ĐỐC NHIỆM VỤ CHỈ ĐẠO THEO CHUYÊN VIÊN VĂN PHÒNG',
 };
@@ -127,8 +128,37 @@ export function exportDirectiveReportDocx({ reportType = 'weekly', data }) {
   blocks.push(table(overviewRows, [5200, 2000, 2155]));
   blocks.push(emptyPara(12));
 
-  // Phần II: Theo cơ quan hoặc theo chuyên viên
-  if (reportType === 'by_specialist') {
+  // Phần II: Theo nghị quyết/văn bản, theo cơ quan hoặc theo chuyên viên
+  if (reportType === 'by_document' && (sec.byDocument || []).length > 0) {
+    blocks.push(para('II. KẾT QUẢ THỰC HIỆN THEO TỪNG NGHỊ QUYẾT, VĂN BẢN', { bold: true, size: 26, spacingAfter: 80 }));
+    const docRows = [
+      row(
+        [
+          cell('STT', { width: 600, bold: true, align: 'center', fill: 'E2E8F0' }),
+          cell('Số hiệu & Trích yếu văn bản', { width: 4155, bold: true, align: 'center', fill: 'E2E8F0' }),
+          cell('Ngày BH', { width: 1150, bold: true, align: 'center', fill: 'E2E8F0' }),
+          cell('Tổng NV', { width: 850, bold: true, align: 'center', fill: 'E2E8F0' }),
+          cell('Hoàn thành', { width: 900, bold: true, align: 'center', fill: 'E2E8F0' }),
+          cell('Tỷ lệ HT', { width: 850, bold: true, align: 'center', fill: 'E2E8F0' }),
+          cell('Quá hạn', { width: 850, bold: true, align: 'center', fill: 'E2E8F0' }),
+        ],
+        { header: true }
+      ),
+      ...(sec.byDocument || []).map((d, idx) =>
+        row([
+          cell(String(idx + 1), { width: 600, align: 'center' }),
+          cell(`${d.doc_code && d.doc_code !== '—' ? `[${d.doc_code}] ` : ''}${d.doc_title}`, { width: 4155 }),
+          cell(fmtDateVn(d.issued_date), { width: 1150, align: 'center' }),
+          cell(String(d.total), { width: 850, align: 'center' }),
+          cell(String(d.completed), { width: 900, align: 'center' }),
+          cell(`${d.completion_rate}%`, { width: 850, align: 'center' }),
+          cell(String(d.overdue), { width: 850, align: 'center', bold: d.overdue > 0 }),
+        ])
+      ),
+    ];
+    blocks.push(table(docRows, [600, 4155, 1150, 850, 900, 850, 850]));
+    blocks.push(emptyPara(12));
+  } else if (reportType === 'by_specialist') {
     blocks.push(para('II. KẾT QUẢ THEO DÕI, ĐÔN ĐỐC THEO CHUYÊN VIÊN VĂN PHÒNG', { bold: true, size: 26, spacingAfter: 60 }));
     blocks.push(
       para(
@@ -468,5 +498,35 @@ export function buildZaloBriefingText(tasks = []) {
   }
 
   lines.push('', '🔗 Xem chi tiết trên hệ thống: https://quantrivpdutrabong.vercel.app/directives');
+  return lines.join('\n');
+}
+
+/**
+ * Sinh tin nhắn nhắc việc gọn gàng để gửi Zalo trực tiếp cho 01 cơ quan, đơn vị cụ thể (Bước 3)
+ */
+export function buildAgencyZaloUrgeText(agencyName, tasks = []) {
+  const today = getTodayVnStr();
+  const lines = [
+    `📌 THÔNG BÁO ĐÔN ĐỐC NHIỆM VỤ CHỈ ĐẠO — VPĐU XÃ TRÀ BỒNG`,
+    `Kính gửi: ${agencyName}`,
+    `Ngày rà soát: ${fmtDateVn(today)}`,
+    `━━━━━━━━━━━━━━━━━━`,
+    `Qua rà soát tiến độ, đơn vị hiện có ${tasks.length} nhiệm vụ cần tập trung triển khai / gửi báo cáo kết quả:`,
+    '',
+  ];
+  tasks.forEach((t, idx) => {
+    const dueLabel = t.due_date
+      ? t.due_date < today
+        ? `Hạn ${fmtDateVn(t.due_date)} (QUÁ HẠN)`
+        : `Hạn ${fmtDateVn(t.due_date)}`
+      : 'Chưa ghi hạn';
+    const docRef = t.source_doc_number ? ` | VB: ${t.source_doc_number}` : '';
+    lines.push(`${idx + 1}. [${t.task_code}] ${t.title}`);
+    lines.push(`   • ${dueLabel}${docRef}${t.required_product ? ` | SP: ${t.required_product}` : ''}`);
+  });
+  lines.push(
+    '',
+    'Đề nghị đơn vị khẩn trương triển khai, gửi báo cáo kết quả và tài liệu minh chứng về Văn phòng Đảng ủy để tổng hợp, báo cáo Thường trực Đảng ủy./.'
+  );
   return lines.join('\n');
 }

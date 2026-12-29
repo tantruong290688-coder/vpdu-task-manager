@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Building2, Plus, Save, Cloud, Loader2, CheckCircle2 } from 'lucide-react';
+import { Building2, Plus, Save, Cloud, Loader2, CheckCircle2, ExternalLink, Clock, Play } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 import { canManageDirectives } from '../../lib/permissions';
 import { AGENCY_TYPES } from '../../lib/directiveConstants';
-import { saveDirectiveAgency, saveDirectiveSystemSetting } from '../../services/directiveService';
+import { runDirectiveMonitorNow, saveDirectiveAgency, saveDirectiveSystemSetting } from '../../services/directiveService';
 
 export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onChanged }) {
   const { profile } = useAuth();
@@ -25,19 +25,58 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
   });
   const [saving, setSaving] = useState(false);
 
-  const [driveCfg, setDriveCfg] = useState({ enabled: false, folder_id: '', folder_name: '' });
+  const [driveCfg, setDriveCfg] = useState({
+    enabled: false,
+    folder_id: '',
+    folder_name: '',
+    auto_sync: true,
+    auto_analyze_non_secret: true,
+    auto_complete_on_output: true,
+    last_synced_at: null,
+  });
   const [savingDrive, setSavingDrive] = useState(false);
+
+  const [cronCfg, setCronCfg] = useState({ enabled: true, time_hhmm: '07:30', warn_days_before: 2 });
+  const [savingCron, setSavingCron] = useState(false);
+  const [runningMonitor, setRunningMonitor] = useState(false);
 
   useEffect(() => {
     supabase
       .from('directive_system_settings')
-      .select('value')
-      .eq('key', 'gdrive_source')
-      .maybeSingle()
+      .select('key, value')
+      .in('key', ['gdrive_source', 'cron_schedule'])
       .then(({ data }) => {
-        if (data?.value) setDriveCfg((prev) => ({ ...prev, ...data.value }));
+        for (const row of data || []) {
+          if (row.key === 'gdrive_source' && row.value) setDriveCfg((prev) => ({ ...prev, ...row.value }));
+          if (row.key === 'cron_schedule' && row.value) setCronCfg((prev) => ({ ...prev, ...row.value }));
+        }
       });
   }, []);
+
+  const handleSaveCron = async () => {
+    setSavingCron(true);
+    try {
+      await saveDirectiveSystemSetting('cron_schedule', cronCfg, profile?.id);
+      toast.success('Đã lưu lịch rà soát tự động');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSavingCron(false);
+    }
+  };
+
+  const handleRunMonitor = async () => {
+    setRunningMonitor(true);
+    try {
+      const res = await runDirectiveMonitorNow();
+      toast.success(`Đã rà soát ${res.scanned || 0} nhiệm vụ, gửi ${res.notificationsSent || 0} nhắc việc.`);
+      onChanged?.();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setRunningMonitor(false);
+    }
+  };
 
   const handleSaveAgency = async (e) => {
     e.preventDefault();
@@ -94,11 +133,28 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
       {/* Cấu hình Google Drive nguồn */}
       {canManage && (
         <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
-          <h3 className="text-[14px] font-black text-slate-800 dark:text-white flex items-center gap-2">
-            <Cloud size={16} className="text-blue-600" /> Kết nối thư mục Google Drive nguồn văn bản đầu vào (tùy chọn)
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[14px] font-black text-slate-800 dark:text-white flex items-center gap-2">
+              <Cloud size={16} className="text-blue-600" /> Kết nối thư mục Google Drive nguồn (Bước 1 &amp; Bước 4)
+            </h3>
+            {driveCfg.folder_id && (
+              <a
+                href={`https://drive.google.com/drive/folders/${driveCfg.folder_id}`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1 hover:bg-blue-100"
+              >
+                Mở thư mục Google Drive <ExternalLink size={12} />
+              </a>
+            )}
+          </div>
           <p className="text-[11px] text-slate-500">
-            Chỉ kết nối thư mục chứa văn bản KHÔNG MẬT. Có thể dán trực tiếp link thư mục Google Drive hoặc Folder ID. Trên Vercel cần thêm <code>GOOGLE_SERVICE_ACCOUNT_JSON</code> (khuyên dùng cho thư mục riêng tư) hoặc <code>GOOGLE_DRIVE_API_KEY</code> (cho thư mục chia sẻ xem bằng liên kết).
+            Chỉ kết nối thư mục chứa văn bản <strong>KHÔNG MẬT</strong> (hỗ trợ cả thư mục con như Văn bản giao nhiệm vụ / Kết quả minh chứng). Có thể dán trực tiếp link Google Drive hoặc Folder ID.
+            {driveCfg.last_synced_at && (
+              <span className="ml-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                • Đồng bộ gần nhất: {new Date(driveCfg.last_synced_at).toLocaleString('vi-VN')}
+              </span>
+            )}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
             <div>
@@ -125,6 +181,102 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
               className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-bold flex items-center justify-center gap-1.5"
             >
               {savingDrive ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Lưu cấu hình Drive
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <label className="flex items-start gap-2 text-[12px] cursor-pointer p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
+              <input
+                type="checkbox"
+                checked={driveCfg.auto_sync !== false}
+                onChange={(e) => setDriveCfg({ ...driveCfg, auto_sync: e.target.checked })}
+                className="mt-0.5 w-4 h-4 rounded text-blue-600"
+              />
+              <span>
+                <strong>Tự động đồng bộ hằng ngày</strong>
+                <span className="block text-[11px] text-slate-500">Tự quét tệp mới (kể cả thư mục con) theo lịch hằng ngày.</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12px] cursor-pointer p-2.5 rounded-xl bg-blue-50/50 dark:bg-blue-950/25 border border-blue-100 dark:border-blue-900/40">
+              <input
+                type="checkbox"
+                checked={driveCfg.auto_analyze_non_secret !== false}
+                onChange={(e) => setDriveCfg({ ...driveCfg, auto_analyze_non_secret: e.target.checked })}
+                className="mt-0.5 w-4 h-4 rounded text-blue-600"
+              />
+              <span>
+                <strong>AI tự đọc &amp; cập nhật nhiệm vụ</strong>
+                <span className="block text-[11px] text-slate-500">Chỉ áp dụng văn bản không mật; tự ghi nhận vào Sổ theo dõi.</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12px] cursor-pointer p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50">
+              <input
+                type="checkbox"
+                checked={driveCfg.auto_complete_on_output !== false}
+                onChange={(e) => setDriveCfg({ ...driveCfg, auto_complete_on_output: e.target.checked })}
+                className="mt-0.5 w-4 h-4 rounded text-emerald-600"
+              />
+              <span>
+                <strong>Tự chốt "Hoàn thành" khi có văn bản xong</strong>
+                <span className="block text-[11px] text-slate-500">Khi bỏ kế hoạch/văn bản đã xây dựng vào Drive, tự đối chiếu &amp; hoàn thành luôn.</span>
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Lịch rà soát & nhắc việc tự động hằng ngày (gọn 1 dòng) */}
+      {canManage && (
+        <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[14px] font-black text-slate-800 dark:text-white flex items-center gap-2">
+              <Clock size={15} className="text-amber-600" /> Lịch rà soát &amp; nhắc việc tự động
+            </h3>
+            <button
+              type="button"
+              disabled={runningMonitor}
+              onClick={handleRunMonitor}
+              className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-100 text-amber-800 dark:text-amber-300 text-[11.5px] font-bold flex items-center gap-1"
+            >
+              {runningMonitor ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} Rà soát nhắc việc ngay
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <label className="flex items-center gap-2 text-[12px] font-bold">
+              <input
+                type="checkbox"
+                checked={Boolean(cronCfg.enabled)}
+                onChange={(e) => setCronCfg({ ...cronCfg, enabled: e.target.checked })}
+                className="w-4 h-4 rounded text-blue-600"
+              />
+              Bật nhắc việc hằng ngày
+            </label>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Giờ rà soát (VN)</label>
+              <input
+                type="time"
+                value={cronCfg.time_hhmm || '07:30'}
+                onChange={(e) => setCronCfg({ ...cronCfg, time_hhmm: e.target.value })}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Nhắc trước hạn (ngày)</label>
+              <input
+                type="number"
+                min={1}
+                max={14}
+                value={cronCfg.warn_days_before ?? 2}
+                onChange={(e) => setCronCfg({ ...cronCfg, warn_days_before: Number(e.target.value) })}
+                className={inputCls}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveCron}
+              disabled={savingCron}
+              className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-[12px] font-bold flex items-center justify-center gap-1.5"
+            >
+              {savingCron ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Lưu lịch
             </button>
           </div>
         </div>

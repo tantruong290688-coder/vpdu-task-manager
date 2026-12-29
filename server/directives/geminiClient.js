@@ -2,8 +2,45 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 
 /* global process */
 
-const DEFAULT_SMART_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
-const DEFAULT_FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+const DEFAULT_SMART_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+];
+const DEFAULT_FAST_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
+
+function parseEnvModels(raw) {
+  if (!raw || typeof raw !== 'string') return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Lấy danh sách mô hình Gemini tập trung cho toàn hệ thống.
+ * Hỗ trợ ghi đè linh hoạt trên Vercel qua biến môi trường:
+ * - GEMINI_SMART_MODELS (VD: "gemini-3.8-flash,gemini-2.5-flash")
+ * - GEMINI_FAST_MODELS  (VD: "gemini-3.5-flash-lite,gemini-2.5-flash-lite")
+ */
+export function getGeminiModelList(priority = 'smart', preferredModel = null) {
+  const envSmart = parseEnvModels(process.env.GEMINI_SMART_MODELS);
+  const envFast = parseEnvModels(process.env.GEMINI_FAST_MODELS);
+  const baseModels =
+    priority === 'smart'
+      ? (envSmart.length > 0 ? envSmart : DEFAULT_SMART_MODELS)
+      : (envFast.length > 0 ? envFast : DEFAULT_FAST_MODELS);
+
+  if (preferredModel && baseModels.includes(preferredModel)) {
+    return [preferredModel, ...baseModels.filter((m) => m !== preferredModel)];
+  }
+  return [...baseModels];
+}
 
 /**
  * Tái sử dụng duy nhất GEMINI_API_KEY hiện có trên Vercel với cơ chế fallback ổn định
@@ -17,17 +54,14 @@ export async function callGemini({
   maxOutputTokens = 4096,
   modelPriority = 'smart',
   preferredModel = null,
+  jsonMode = false,
 }) {
   const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('Chưa cấu hình GEMINI_API_KEY trên máy chủ.');
   }
 
-  const baseModels = modelPriority === 'smart' ? DEFAULT_SMART_MODELS : DEFAULT_FAST_MODELS;
-  const candidateModels =
-    preferredModel && baseModels.includes(preferredModel)
-      ? [preferredModel, ...baseModels.filter((m) => m !== preferredModel)]
-      : baseModels;
+  const candidateModels = getGeminiModelList(modelPriority, preferredModel);
 
   let filePart = null;
   if (fileData) {
@@ -50,6 +84,9 @@ export async function callGemini({
       };
       if (maxOutputTokens && Number.isFinite(Number(maxOutputTokens))) {
         generationConfig.maxOutputTokens = Number(maxOutputTokens);
+      }
+      if (jsonMode) {
+        generationConfig.responseMimeType = 'application/json';
       }
 
       const model = genAI.getGenerativeModel({

@@ -3,24 +3,21 @@ import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  Landmark, BookOpen, FileUp, BellRing, FileBarChart2, Building2, AlertTriangle,
-  Copy, HelpCircle, AlertCircle, Clock, FileSearch, UserX,
+  Landmark, ClipboardList, FolderOpen, FileBarChart2, Settings,
+  AlertTriangle, RefreshCw, Loader2, Plus, X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { deleteDirectiveTask } from '../services/directiveService';
-import { getTodayVnStr } from '../lib/directiveConstants';
-import { buildZaloBriefingText } from '../utils/exportDirectiveDocx';
+import { canManageDirectives } from '../lib/permissions';
+import { deleteDirectiveTask, syncGdriveDocuments } from '../services/directiveService';
 import {
   useDirectiveAgencies,
   useDirectiveDocuments,
   useDirectiveProposals,
-  useDirectiveReminders,
   useDirectiveTasks,
   useOfficeProfiles,
 } from '../hooks/useDirectives';
 import DirectiveLedgerTab from '../components/Directives/DirectiveLedgerTab';
 import DirectiveDocumentsTab from '../components/Directives/DirectiveDocumentsTab';
-import DirectiveRemindersTab from '../components/Directives/DirectiveRemindersTab';
 import DirectiveReportsTab from '../components/Directives/DirectiveReportsTab';
 import DirectiveAgenciesTab from '../components/Directives/DirectiveAgenciesTab';
 import DirectiveTaskModal from '../components/Directives/DirectiveTaskModal';
@@ -32,7 +29,9 @@ export default function Directives() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
-  const activeTab = searchParams.get('tab') || 'ledger';
+  const rawTab = searchParams.get('tab') || 'ledger';
+  // Tương thích ngược URL cũ: reminders -> ledger, agencies -> mở cài đặt
+  const activeTab = rawTab === 'documents' || rawTab === 'reports' ? rawTab : 'ledger';
   const urlFilter = searchParams.get('filter') || '';
   const openTaskId = searchParams.get('open') || null;
 
@@ -42,7 +41,11 @@ export default function Directives() {
   const [editingTask, setEditingTask] = useState(null);
   const [assigningTask, setAssigningTask] = useState(null);
   const [deletingTaskId, setDeletingTaskId] = useState(null);
-  const [showGuide, setShowGuide] = useState(false);
+  const [showSettings, setShowSettings] = useState(rawTab === 'agencies');
+  const [syncingDrive, setSyncingDrive] = useState(false);
+
+  const canManage = canManageDirectives(profile);
+  const canCreate = profile?.role !== 'viewer' && profile?.role !== 'agency';
 
   const handleFiltersChange = (nextFilters) => {
     const { quickFilter, ...rest } = nextFilters;
@@ -60,7 +63,6 @@ export default function Directives() {
   const agenciesQuery = useDirectiveAgencies();
   const documentsQuery = useDirectiveDocuments();
   const proposalsQuery = useDirectiveProposals('pending');
-  const remindersQuery = useDirectiveReminders();
   const profilesQuery = useOfficeProfiles();
 
   const invalidateAll = () => {
@@ -85,9 +87,27 @@ export default function Directives() {
     setSearchParams(next, { replace: true });
   };
 
+  const handleSyncDriveNow = async () => {
+    setSyncingDrive(true);
+    try {
+      const res = await syncGdriveDocuments();
+      if (!res.configured) {
+        toast(res.message, { icon: '⚙️', duration: 5000 });
+        setShowSettings(true);
+      } else {
+        toast.success(res.message, { duration: 5000 });
+        invalidateAll();
+      }
+    } catch (err) {
+      toast.error(err.message || 'Không thể đồng bộ Google Drive');
+    } finally {
+      setSyncingDrive(false);
+    }
+  };
+
   const handleDeleteTask = async (task) => {
     const ok = window.confirm(
-      `Bạn có chắc muốn xóa nhiệm vụ chỉ đạo [${task.task_code}]?\n"${task.title}"\n\nLưu ý: Báo cáo, minh chứng riêng và lịch nhắc việc của nhiệm vụ này sẽ bị xóa theo. Nhiệm vụ nội bộ liên kết (nếu có) vẫn được giữ nguyên.`
+      `Xóa nhiệm vụ [${task.task_code}]?\n"${task.title}"\n\nBáo cáo và minh chứng riêng của nhiệm vụ này sẽ bị xóa theo.`
     );
     if (!ok) return;
 
@@ -95,163 +115,99 @@ export default function Directives() {
     try {
       await deleteDirectiveTask({ task, profile });
       if (openTaskId === task.id) handleOpenDetail(null);
-      toast.success(`Đã xóa nhiệm vụ chỉ đạo [${task.task_code}]`);
+      toast.success(`Đã xóa [${task.task_code}]`);
       invalidateAll();
     } catch (err) {
-      toast.error(err.message || 'Không thể xóa nhiệm vụ chỉ đạo (yêu cầu quyền Lãnh đạo VP/quản trị phân hệ)');
+      toast.error(err.message || 'Không thể xóa nhiệm vụ này.');
     } finally {
       setDeletingTaskId(null);
     }
   };
 
   const pendingProposalsCount = (proposalsQuery.data || []).length;
-  const manualUrgeCount = (remindersQuery.data || []).filter((r) => r.needs_manual_office_urge && r.status === 'queued_for_office').length;
   const schemaError = tasksQuery.error;
-
   const allTasksList = allTasksQuery.data || [];
-  const todayVn = getTodayVnStr();
-  const [ty, tm, td] = todayVn.split('-').map(Number);
-  const in2DaysVn = new Date(Date.UTC(ty, tm - 1, td + 2)).toISOString().slice(0, 10);
-  const isOpenTask = (t) =>
-    !t.tracking_closed && !['completed_verified', 'closed', 'cancelled', 'replaced'].includes(t.business_status);
-
-  const urgentCounts = {
-    overdue: allTasksList.filter((t) => isOpenTask(t) && t.due_date && t.due_date < todayVn).length,
-    dueSoon: allTasksList.filter((t) => isOpenTask(t) && t.due_date && t.due_date >= todayVn && t.due_date <= in2DaysVn).length,
-    pendingReview: allTasksList.filter((t) => !t.tracking_closed && t.business_status === 'reported_pending_review').length,
-    unassigned: allTasksList.filter((t) => isOpenTask(t) && !t.monitor_specialist_id).length,
-  };
-
-  const handleCopyZaloBriefing = async () => {
-    const text = buildZaloBriefingText(allTasksList);
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success('Đã sao chép bản tin ngắn — bạn có thể dán thẳng vào nhóm Zalo Thường trực / cơ quan!');
-    } catch {
-      toast.error('Không thể tự động sao chép, vui lòng thử lại.');
-    }
-  };
-
-  const handleJumpQuickFilter = (filterKey) => {
-    const next = new URLSearchParams(searchParams);
-    next.set('tab', 'ledger');
-    if (filterKey) next.set('filter', filterKey);
-    else next.delete('filter');
-    setSearchParams(next, { replace: true });
-  };
 
   const tabs = [
-    { id: 'ledger', label: 'Sổ theo dõi nhiệm vụ chỉ đạo', icon: BookOpen, badge: (tasksQuery.data || []).length },
-    { id: 'documents', label: 'Nguồn văn bản & AI bóc tách', icon: FileUp, badge: pendingProposalsCount, badgeHighlight: pendingProposalsCount > 0 },
-    { id: 'reminders', label: 'Đôn đốc & Nhắc việc', icon: BellRing, badge: manualUrgeCount, badgeHighlight: manualUrgeCount > 0 },
-    { id: 'reports', label: 'Báo cáo điều hành', icon: FileBarChart2 },
-    { id: 'agencies', label: 'Cơ quan & Cấu hình', icon: Building2 },
+    { id: 'ledger', label: 'Theo dõi & Đôn đốc', icon: ClipboardList },
+    {
+      id: 'documents',
+      label: 'Thư mục văn bản',
+      icon: FolderOpen,
+      badge: pendingProposalsCount,
+      badgeHighlight: pendingProposalsCount > 0,
+    },
+    { id: 'reports', label: 'Tổng hợp báo cáo', icon: FileBarChart2 },
   ];
 
   return (
-    <div className="space-y-4 px-3 sm:px-0 pb-28">
-      {/* Banner */}
-      <div className="bg-gradient-to-r from-[#b91c1c] via-[#991b1b] to-[#7f1d1d] rounded-[24px] p-5 md:p-6 text-white shadow-lg relative overflow-hidden">
-        <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 blur-2xl pointer-events-none" />
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur-sm flex items-center justify-center shrink-0">
-              <Landmark size={24} />
+    <div className="space-y-4 px-3 sm:px-0 pb-32">
+      {/* Header tối giản — sắc nét, dễ đọc */}
+      <div className="bg-gradient-to-r from-[#b91c1c] to-[#991b1b] rounded-2xl px-5 py-4 sm:px-6 sm:py-5 text-white shadow-sm">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Landmark size={22} />
             </div>
-            <div>
-              <h1 className="text-[18px] md:text-[22px] font-black tracking-tight">
-                Theo dõi nhiệm vụ chỉ đạo của Đảng ủy
+            <div className="min-w-0">
+              <h1 className="text-[19px] sm:text-[21px] font-bold tracking-tight leading-snug">
+                Theo dõi tham mưu kế hoạch, nhiệm vụ BTV Đảng ủy
               </h1>
-              <p className="text-[12px] md:text-[13px] text-red-100/90 mt-0.5 max-w-2xl">
-                Tham mưu, theo dõi, đôn đốc, kiểm tra kết luận, nghị quyết, văn bản chỉ đạo của Đảng ủy, Ban Thường vụ, Thường trực Đảng ủy xã Trà Bồng.
+              <p className="text-[13px] text-red-50/90 mt-0.5 leading-relaxed">
+                Bỏ văn bản giao nhiệm vụ hoặc kế hoạch đã xây dựng vào thư mục Google Drive — hệ thống tự cập nhật và tự chốt hoàn thành.
               </p>
             </div>
           </div>
 
-          {/* Nút thao tác nhanh cho Lãnh đạo & người không rành CNTT */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canManage && (
+              <button
+                type="button"
+                onClick={handleSyncDriveNow}
+                disabled={syncingDrive}
+                className="px-4 py-2.5 rounded-xl bg-white text-[#b91c1c] hover:bg-red-50 text-[13px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
+              >
+                {syncingDrive ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+                {syncingDrive ? 'Đang đồng bộ...' : 'Đồng bộ Drive'}
+              </button>
+            )}
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTask(null);
+                  setIsTaskModalOpen(true);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[13px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Plus size={15} /> Thêm nhiệm vụ
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleCopyZaloBriefing}
-              className="px-3.5 py-2 rounded-xl bg-white text-[#b91c1c] hover:bg-red-50 text-[12px] font-black flex items-center gap-1.5 shadow-sm transition-colors"
+              onClick={() => setShowSettings(true)}
+              title="Cài đặt thư mục Google Drive & Cơ quan tham mưu"
+              className="px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[13px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <Copy size={14} /> Chép bản tin gửi Zalo
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowGuide((v) => !v)}
-              className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[12px] font-bold flex items-center gap-1.5 transition-colors"
-            >
-              <HelpCircle size={14} /> {showGuide ? 'Ẩn hướng dẫn' : 'Hướng dẫn 4 bước'}
+              <Settings size={15} /> <span className="hidden sm:inline">Cài đặt</span>
             </button>
           </div>
         </div>
       </div>
-
-      {/* Hướng dẫn 4 bước siêu dễ hiểu cho cán bộ mới / không rành CNTT */}
-      {showGuide && (
-        <div className="bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px]">
-          {[
-            { step: 'Bước 1', title: 'Nạp văn bản đầu vào', desc: 'Vào tab "Nguồn văn bản", bấm "Đồng bộ Google Drive" hoặc tải tệp PDF/Word lên.' },
-            { step: 'Bước 2', title: 'Xác nhận đề xuất AI', desc: 'Bấm "Xác nhận phi mật & AI phân tích", kiểm tra trích dẫn (sửa nhanh nếu cần) rồi bấm "Xác nhận áp dụng".' },
-            { step: 'Bước 3', title: 'Giao chuyên viên theo dõi', desc: 'Tại Sổ theo dõi, bấm "+ Giao chuyên viên" để tạo việc nội bộ theo dõi, đôn đốc cho chuyên viên VP.' },
-            { step: 'Bước 4', title: 'Kiểm tra báo cáo & Chốt', desc: 'Mở hồ sơ → tải báo cáo PDF/Word lên cho AI đối chiếu → Lãnh đạo kiểm tra và bấm "Xác nhận hoàn thành".' },
-          ].map((g, i) => (
-            <div key={i} className="bg-white dark:bg-[#0f172a] p-3 rounded-xl border border-blue-100 dark:border-slate-800">
-              <span className="inline-block px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-black mb-1">{g.step}</span>
-              <p className="font-extrabold text-slate-800 dark:text-white">{g.title}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">{g.desc}</p>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Thanh Việc cần xử lý ngay hôm nay (1 chạm lọc thẳng Sổ theo dõi) */}
-      {!schemaError && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-          {[
-            { label: 'Nhiệm vụ quá hạn', val: urgentCounts.overdue, icon: AlertCircle, filter: 'overdue', cls: 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300' },
-            { label: 'Hạn hôm nay & ≤2 ngày', val: urgentCounts.dueSoon, icon: Clock, filter: 'due_soon', cls: 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300' },
-            { label: 'Báo cáo chờ kiểm tra', val: urgentCounts.pendingReview, icon: FileSearch, filter: 'pending_review', cls: 'bg-violet-50 dark:bg-violet-950/30 border-violet-200 dark:border-violet-900 text-violet-700 dark:text-violet-300' },
-            { label: 'Chưa giao CV theo dõi', val: urgentCounts.unassigned, icon: UserX, filter: 'unassigned', cls: 'bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-900 text-sky-700 dark:text-sky-300' },
-          ].map((c, idx) => {
-            const Icon = c.icon;
-            return (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => handleJumpQuickFilter(c.filter)}
-                className={`px-4 py-3 rounded-2xl border flex items-center justify-between gap-2 text-left transition-all hover:shadow-md active:scale-[0.99] ${c.cls}`}
-              >
-                <div className="min-w-0">
-                  <p className="text-[11px] font-extrabold truncate">{c.label}</p>
-                  <p className="text-[10px] opacity-75">Bấm để xem danh sách</p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Icon size={17} />
-                  <span className="text-2xl font-black">{c.val}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       {/* Cảnh báo nếu chưa chạy Migration 051 */}
       {schemaError && (
         <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 flex items-start gap-3 text-[13px]">
           <AlertTriangle size={18} className="shrink-0 mt-0.5" />
           <div>
-            <p className="font-black">Phân hệ cần thực thi SQL Migration 051 trên Supabase</p>
-            <p className="text-[12px] mt-0.5">
-              Vui lòng sao lưu cơ sở dữ liệu và chạy tệp <code>supabase/migrations/051_directive_tracking_module.sql</code> trong Supabase SQL Editor. Chi tiết lỗi: {schemaError.message}
-            </p>
+            <p className="font-black">Chưa khởi tạo bảng dữ liệu (Migration 051)</p>
+            <p className="text-[12px] mt-0.5">{schemaError.message}</p>
           </div>
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <div className="bg-white dark:bg-[#0f172a] p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-1 overflow-x-auto">
+      {/* 3 Tab chính gọn gàng */}
+      <div className="bg-white dark:bg-[#0f172a] p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm inline-flex items-center gap-1 max-w-full overflow-x-auto">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -259,7 +215,7 @@ export default function Directives() {
             <button
               key={tab.id}
               onClick={() => handleTabChange(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-[12px] sm:text-[13px] font-extrabold whitespace-nowrap transition-all ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-[13.5px] font-semibold whitespace-nowrap transition-all ${
                 active
                   ? 'bg-[#b91c1c] text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -269,12 +225,8 @@ export default function Directives() {
               <span>{tab.label}</span>
               {typeof tab.badge === 'number' && tab.badge > 0 && (
                 <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                    active
-                      ? 'bg-white/25 text-white'
-                      : tab.badgeHighlight
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
+                    active ? 'bg-white/25 text-white' : 'bg-amber-500 text-white'
                   }`}
                 >
                   {tab.badge}
@@ -285,24 +237,20 @@ export default function Directives() {
         })}
       </div>
 
-      {/* Tab Content */}
+      {/* Nội dung Tab */}
       {activeTab === 'ledger' && (
         <DirectiveLedgerTab
           tasks={tasksQuery.data || []}
+          allTasks={allTasksList}
           isLoading={tasksQuery.isLoading}
           filters={filters}
           onFiltersChange={handleFiltersChange}
           agencies={agenciesQuery.data || []}
-          profiles={profilesQuery.data || []}
           onOpenDetail={handleOpenDetail}
-          onCreateNew={() => {
-            setEditingTask(null);
-            setIsTaskModalOpen(true);
-          }}
-          onAssignSpecialist={(t) => setAssigningTask(t)}
           onDeleteTask={handleDeleteTask}
           deletingTaskId={deletingTaskId}
           onRefresh={invalidateAll}
+          defaultUrgeMode={rawTab === 'reminders'}
         />
       )}
 
@@ -314,27 +262,48 @@ export default function Directives() {
           isLoading={documentsQuery.isLoading}
           onChanged={invalidateAll}
           onOpenTask={handleOpenDetail}
-        />
-      )}
-
-      {activeTab === 'reminders' && (
-        <DirectiveRemindersTab
-          reminders={remindersQuery.data || []}
-          onOpenTask={handleOpenDetail}
-          onChanged={invalidateAll}
+          onOpenSettings={() => setShowSettings(true)}
         />
       )}
 
       {activeTab === 'reports' && (
-        <DirectiveReportsTab onOpenTask={handleOpenDetail} />
+        <DirectiveReportsTab
+          documents={documentsQuery.data || []}
+          onOpenTask={handleOpenDetail}
+        />
       )}
 
-      {activeTab === 'agencies' && (
-        <DirectiveAgenciesTab
-          agencies={agenciesQuery.data || []}
-          profiles={profilesQuery.data || []}
-          onChanged={invalidateAll}
-        />
+      {/* Modal Cài đặt Drive, Lịch quét & Danh mục Cơ quan */}
+      {showSettings && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowSettings(false)}
+        >
+          <div
+            className="bg-slate-50 dark:bg-[#0b1120] w-full max-w-4xl max-h-[90vh] rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-white dark:bg-[#0f172a] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <h2 className="text-[15px] font-black text-slate-800 dark:text-white flex items-center gap-2">
+                <Settings size={16} className="text-[#b91c1c]" /> Cài đặt thư mục Google Drive &amp; Cơ quan tham mưu
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-4 sm:p-5 overflow-y-auto">
+              <DirectiveAgenciesTab
+                agencies={agenciesQuery.data || []}
+                profiles={profilesQuery.data || []}
+                onChanged={invalidateAll}
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modals & Drawer */}

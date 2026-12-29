@@ -21,6 +21,7 @@ export async function generateExecutiveReport({ auth, payload }) {
     endDate = null,
     issuingBody = null,
     agencyId = null,
+    sourceDocumentId = null,
     withAiNarrative = false,
   } = payload || {};
 
@@ -32,11 +33,12 @@ export async function generateExecutiveReport({ auth, payload }) {
   let q = db
     .from('directive_tasks')
     .select(`
-      id, task_code, title, content, issuing_body, source_doc_number, source_doc_date,
+      id, task_code, title, content, issuing_body, source_document_id, source_doc_number, source_doc_date,
       lead_agency_id, lead_agency_name, coordinating_agency_names,
       office_leader_id, monitor_specialist_id, assigned_date, due_date, required_product,
       progress, business_status, tracking_closed, latest_result_summary, appraisal_opinion,
       followup_notes, difficulties, proposed_solution, completed_at, verified_at, created_at,
+      source_document:directive_documents!directive_tasks_source_document_id_fkey(id, doc_code, title, issued_date, issuing_authority),
       monitor_specialist:profiles!directive_tasks_monitor_specialist_id_fkey(id, full_name, position),
       office_leader:profiles!directive_tasks_office_leader_id_fkey(id, full_name)
     `)
@@ -46,6 +48,7 @@ export async function generateExecutiveReport({ auth, payload }) {
   if (endDate) q = q.lte('assigned_date', endDate);
   if (issuingBody) q = q.eq('issuing_body', issuingBody);
   if (agencyId) q = q.eq('lead_agency_id', agencyId);
+  if (sourceDocumentId) q = q.eq('source_document_id', sourceDocumentId);
 
   if (isAgency && profile.agency_id) {
     q = q.or(`lead_agency_id.eq.${profile.agency_id},coordinating_agency_ids.cs.{${profile.agency_id}}`);
@@ -209,11 +212,66 @@ export async function generateExecutiveReport({ auth, payload }) {
 
   const bySpecialist = Array.from(specMap.values()).sort((a, b) => b.assigned_to_monitor - a.assigned_to_monitor);
 
+  // Tổng hợp theo từng Nghị quyết / Văn bản nguồn (Bước 5 quy trình)
+  const docMap = new Map();
+  for (const t of tasks) {
+    const docKey = t.source_document_id || t.source_doc_number || 'manual_no_doc';
+    if (!docMap.has(docKey)) {
+      const docCode = t.source_document?.doc_code || t.source_doc_number || '';
+      const docTitle =
+        t.source_document?.title ||
+        (docCode ? `Văn bản số ${docCode}` : 'Nhiệm vụ nhập trực tiếp (chưa gắn văn bản nguồn)');
+      docMap.set(docKey, {
+        document_id: t.source_document_id || null,
+        doc_code: docCode || '—',
+        doc_title: docTitle,
+        issued_date: t.source_document?.issued_date || t.source_doc_date || null,
+        issuing_body: t.source_document?.issuing_authority || t.issuing_body || '—',
+        total: 0,
+        completed: 0,
+        completed_on_time: 0,
+        in_progress: 0,
+        not_started: 0,
+        overdue: 0,
+        pending_review: 0,
+        tasks: [],
+      });
+    }
+    const dRow = docMap.get(docKey);
+    dRow.total += 1;
+    if (isCompleted(t)) {
+      dRow.completed += 1;
+      if (isCompletedOnTime(t)) dRow.completed_on_time += 1;
+    } else if (!INACTIVE_STATUSES.has(t.business_status)) {
+      if (t.business_status === 'assigned' && Number(t.progress || 0) === 0) dRow.not_started += 1;
+      else dRow.in_progress += 1;
+      if (isOverdue(t)) dRow.overdue += 1;
+      if (t.business_status === 'reported_pending_review') dRow.pending_review += 1;
+    }
+    dRow.tasks.push({
+      id: t.id,
+      task_code: t.task_code,
+      title: t.title,
+      lead_agency_name: t.lead_agency_name,
+      due_date: t.due_date,
+      progress: t.progress,
+      business_status: t.business_status,
+      tracking_closed: t.tracking_closed,
+      is_overdue: isOverdue(t),
+    });
+  }
+  const byDocument = Array.from(docMap.values())
+    .map((d) => ({
+      ...d,
+      completion_rate: d.total > 0 ? Number(((d.completed / d.total) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => (b.issued_date || '').localeCompare(a.issued_date || '') || b.total - a.total);
+
   const reportPayload = {
     reportType,
     generatedAt: new Date().toISOString(),
     todayVn: todayStr,
-    period: { startDate, endDate, issuingBody, agencyId },
+    period: { startDate, endDate, issuingBody, agencyId, sourceDocumentId },
     overview: {
       total,
       active: activeList.length,
@@ -240,6 +298,7 @@ export async function generateExecutiveReport({ auth, payload }) {
       difficulties: difficultiesList.slice(0, 30),
       byAgency,
       bySpecialist,
+      byDocument,
     },
     aiNarrative: null,
   };
@@ -250,6 +309,7 @@ export async function generateExecutiveReport({ auth, payload }) {
       daily: 'Báo cáo nhanh hằng ngày tình hình thực hiện nhiệm vụ chỉ đạo',
       weekly: 'Báo cáo hằng tuần kết quả thực hiện nhiệm vụ chỉ đạo của Đảng ủy',
       meeting: 'Báo cáo phục vụ cuộc họp Thường trực, Ban Thường vụ Đảng ủy xã Trà Bồng',
+      by_document: 'Báo cáo tổng hợp kết quả thực hiện theo từng nghị quyết, văn bản chỉ đạo',
       by_agency: 'Báo cáo tổng hợp kết quả thực hiện nhiệm vụ chỉ đạo theo cơ quan, đơn vị',
       by_specialist: 'Báo cáo theo dõi, đôn đốc nhiệm vụ chỉ đạo theo chuyên viên Văn phòng Đảng ủy',
     };
@@ -264,6 +324,18 @@ ${JSON.stringify(
     todayVn: todayStr,
     period: reportPayload.period,
     overview: reportPayload.overview,
+    byDocument: byDocument.slice(0, 15).map((d) => ({
+      doc_code: d.doc_code,
+      doc_title: d.doc_title,
+      issued_date: d.issued_date,
+      issuing_body: d.issuing_body,
+      total: d.total,
+      completed: d.completed,
+      completion_rate: d.completion_rate,
+      not_started: d.not_started,
+      in_progress: d.in_progress,
+      overdue: d.overdue,
+    })),
     byAgency: byAgency.slice(0, 15).map(({ backlog_tasks, ...rest }) => ({ ...rest, backlog_count: backlog_tasks.length })),
     bySpecialist: bySpecialist.slice(0, 15),
     overdueSample: overdueList.slice(0, 15).map((t) => ({

@@ -3,20 +3,18 @@ import ReactMarkdown from 'react-markdown';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import {
-  FileBarChart2, Sparkles, Download, Loader2, RefreshCw, Info,
-  Calendar, Building2, Users, ClipboardCheck, AlertTriangle, FileText,
+  Sparkles, Download, Loader2, Building2, ClipboardCheck,
+  AlertTriangle, FileText, BookMarked, Edit3, Check,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchExecutiveReport } from '../../services/directiveService';
-import { ISSUING_BODIES, fmtDateVn } from '../../lib/directiveConstants';
+import { fmtDateVn } from '../../lib/directiveConstants';
 import { exportDirectiveReportDocx } from '../../utils/exportDirectiveDocx';
 
 const REPORT_TYPES = [
-  { id: 'daily', label: 'Báo cáo nhanh hằng ngày', icon: Calendar },
-  { id: 'weekly', label: 'Báo cáo hằng tuần', icon: FileBarChart2 },
-  { id: 'meeting', label: 'Phục vụ họp TT / BTV Đảng ủy', icon: ClipboardCheck },
-  { id: 'by_agency', label: 'Theo cơ quan, đơn vị', icon: Building2 },
-  { id: 'by_specialist', label: 'Theo chuyên viên Văn phòng', icon: Users },
+  { id: 'by_document', label: 'Theo văn bản / nghị quyết', icon: BookMarked },
+  { id: 'by_agency', label: 'Theo cơ quan tham mưu', icon: Building2 },
+  { id: 'meeting', label: 'Phục vụ họp TT / BTV', icon: ClipboardCheck },
 ];
 
 function computePeriodRange(mode) {
@@ -24,34 +22,30 @@ function computePeriodRange(mode) {
   const y = now.getFullYear();
   const m = now.getMonth() + 1;
   if (mode === 'month') {
-    const start = `${y}-${String(m).padStart(2, '0')}-01`;
-    const end = new Date(y, m, 0).toISOString().slice(0, 10);
-    return { startDate: start, endDate: end };
+    return { startDate: `${y}-${String(m).padStart(2, '0')}-01`, endDate: new Date(y, m, 0).toISOString().slice(0, 10) };
   }
   if (mode === 'quarter') {
     const q = Math.ceil(m / 3);
-    const sM = (q - 1) * 3 + 1;
-    const eM = q * 3;
     return {
-      startDate: `${y}-${String(sM).padStart(2, '0')}-01`,
-      endDate: new Date(y, eM, 0).toISOString().slice(0, 10),
+      startDate: `${y}-${String((q - 1) * 3 + 1).padStart(2, '0')}-01`,
+      endDate: new Date(y, q * 3, 0).toISOString().slice(0, 10),
     };
   }
-  if (mode === 'year') {
-    return { startDate: `${y}-01-01`, endDate: `${y}-12-31` };
-  }
+  if (mode === 'year') return { startDate: `${y}-01-01`, endDate: `${y}-12-31` };
   return { startDate: '', endDate: '' };
 }
 
-export default function DirectiveReportsTab({ onOpenTask }) {
-  const [reportType, setReportType] = useState('daily');
+export default function DirectiveReportsTab({ documents = [], onOpenTask }) {
+  const [reportType, setReportType] = useState('by_document');
   const [periodMode, setPeriodMode] = useState('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [issuingBody, setIssuingBody] = useState('');
+  const [sourceDocumentId, setSourceDocumentId] = useState('');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [loadingAi, setLoadingAi] = useState(false);
+  const [editingNarrative, setEditingNarrative] = useState(false);
+  const [narrativeDraft, setNarrativeDraft] = useState('');
 
   const loadReport = useCallback(
     async (withAi = false) => {
@@ -62,25 +56,27 @@ export default function DirectiveReportsTab({ onOpenTask }) {
           reportType,
           startDate: startDate || null,
           endDate: endDate || null,
-          issuingBody: issuingBody || null,
+          sourceDocumentId: sourceDocumentId || null,
           withAiNarrative: withAi,
         });
         setData(res);
-        if (withAi) toast.success('AI đã tổng hợp lời văn báo cáo dựa trên số liệu thực tế CSDL');
+        if (withAi) {
+          setNarrativeDraft(res.aiNarrative || '');
+          setEditingNarrative(false);
+          toast.success('AI đã viết dự thảo nhận xét báo cáo');
+        }
       } catch (err) {
-        toast.error(err.message || 'Không thể tải báo cáo điều hành');
+        toast.error(err.message || 'Không thể tải báo cáo');
       } finally {
         setLoading(false);
         setLoadingAi(false);
       }
     },
-    [reportType, startDate, endDate, issuingBody]
+    [reportType, startDate, endDate, sourceDocumentId]
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadReport(false);
-    }, 0);
+    const timer = setTimeout(() => loadReport(false), 0);
     return () => clearTimeout(timer);
   }, [loadReport]);
 
@@ -96,58 +92,21 @@ export default function DirectiveReportsTab({ onOpenTask }) {
     if (!data) return;
     try {
       const wb = new ExcelJS.Workbook();
-      const ov = data.overview || {};
-
-      const ws1 = wb.addWorksheet('Tổng hợp chung');
-      ws1.addRow(['BÁO CÁO ĐIỀU HÀNH NHIỆM VỤ CHỈ ĐẠO ĐẢNG ỦY XÃ TRÀ BỒNG']);
-      ws1.addRow(['Loại báo cáo', REPORT_TYPES.find((r) => r.id === reportType)?.label || reportType]);
-      ws1.addRow(['Ngày lập', fmtDateVn(data.todayVn)]);
-      ws1.addRow([]);
-      ws1.addRow(['Chỉ tiêu', 'Giá trị']);
-      ws1.addRow(['Tổng nhiệm vụ chỉ đạo', ov.total]);
-      ws1.addRow(['Đang theo dõi', ov.active]);
-      ws1.addRow(['Đã hoàn thành / Kết thúc', ov.completed]);
-      ws1.addRow(['Tỷ lệ hoàn thành (%)', ov.completion_rate]);
-      ws1.addRow(['Tỷ lệ đúng hạn (%)', ov.on_time_rate]);
-      ws1.addRow(['Đến hạn hôm nay', ov.due_today]);
-      ws1.addRow(['Sắp đến hạn (≤2 ngày)', ov.due_soon_2d]);
-      ws1.addRow(['Quá hạn', ov.overdue]);
-      ws1.addRow(['Chờ kiểm tra kết quả', ov.pending_review]);
-      ws1.addRow(['Yêu cầu bổ sung', ov.needs_supplement]);
-
-      const ws2 = wb.addWorksheet('Theo cơ quan đơn vị');
-      ws2.addRow(['Cơ quan, đơn vị', 'Tổng NV', 'Hoàn thành', 'Đúng hạn', 'Tỷ lệ HT (%)', 'Tỷ lệ đúng hạn (%)', 'Quá hạn', 'Tồn đọng']);
-      for (const a of data.sections?.byAgency || []) {
-        ws2.addRow([a.agency_name, a.total, a.completed, a.completed_on_time, a.completion_rate, a.on_time_rate, a.overdue, a.backlog_tasks?.length || 0]);
+      const wsDoc = wb.addWorksheet('Theo văn bản nghị quyết');
+      wsDoc.addRow(['Số hiệu', 'Nghị quyết / Văn bản', 'Ngày BH', 'Tổng NV', 'Hoàn thành', 'Tỷ lệ HT (%)', 'Quá hạn']);
+      for (const d of data.sections?.byDocument || []) {
+        wsDoc.addRow([d.doc_code, d.doc_title, fmtDateVn(d.issued_date), d.total, d.completed, d.completion_rate, d.overdue]);
       }
 
-      const ws3 = wb.addWorksheet('Theo chuyên viên VP');
-      ws3.addRow([
-        'Chuyên viên Văn phòng',
-        'NV chỉ đạo được giao theo dõi',
-        'Đã đôn đốc',
-        'Hồ sơ đã kiểm tra',
-        'Hồ sơ chưa xử lý',
-        'NV nội bộ liên kết (HT/Tổng)',
-        'Tham khảo: Cơ quan HT',
-        'Tham khảo: Cơ quan quá hạn',
-      ]);
-      for (const s of data.sections?.bySpecialist || []) {
-        ws3.addRow([
-          s.specialist_name,
-          s.assigned_to_monitor,
-          s.urged_tasks_count,
-          s.checked_reports_count,
-          s.unchecked_reports_count,
-          `${s.linked_internal_tasks_completed}/${s.linked_internal_tasks_total}`,
-          s.agency_completed_count,
-          s.agency_overdue_count,
-        ]);
+      const ws2 = wb.addWorksheet('Theo cơ quan tham mưu');
+      ws2.addRow(['Cơ quan tham mưu', 'Tổng giao', 'Hoàn thành', 'Tỷ lệ HT (%)', 'Quá hạn', 'Còn tồn đọng']);
+      for (const a of data.sections?.byAgency || []) {
+        ws2.addRow([a.agency_name, a.total, a.completed, a.completion_rate, a.overdue, a.backlog_tasks?.length || 0]);
       }
 
       const buf = await wb.xlsx.writeBuffer();
-      saveAs(new Blob([buf]), `Bao_Cao_Dieu_Hanh_Chi_Dao_${reportType}_${data.todayVn}.xlsx`);
-      toast.success('Đã xuất báo cáo điều hành ra Excel');
+      saveAs(new Blob([buf]), `Bao_Cao_Tham_Muu_BTV_${data.todayVn}.xlsx`);
+      toast.success('Đã xuất file Excel');
     } catch (err) {
       toast.error('Lỗi xuất Excel: ' + err.message);
     }
@@ -157,30 +116,61 @@ export default function DirectiveReportsTab({ onOpenTask }) {
   const sec = data?.sections || {};
 
   return (
-    <div className="space-y-5">
-      {/* Chọn loại báo cáo & bộ lọc thời gian */}
-      <div className="bg-white dark:bg-[#0f172a] p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex flex-wrap gap-2">
-          {REPORT_TYPES.map((rt) => {
-            const Icon = rt.icon;
-            const active = reportType === rt.id;
-            return (
-              <button
-                key={rt.id}
-                onClick={() => setReportType(rt.id)}
-                className={`px-3.5 py-2 rounded-xl text-[12px] font-extrabold flex items-center gap-1.5 transition-all ${
-                  active
-                    ? 'bg-[#b91c1c] text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-                }`}
-              >
-                <Icon size={14} /> {rt.label}
-              </button>
-            );
-          })}
+    <div className="space-y-4">
+      {/* Thanh chọn báo cáo & nút xuất gọn 1 khối */}
+      <div className="bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {REPORT_TYPES.map((rt) => {
+              const Icon = rt.icon;
+              const active = reportType === rt.id;
+              return (
+                <button
+                  key={rt.id}
+                  onClick={() => setReportType(rt.id)}
+                  className={`px-4 py-2 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                    active
+                      ? 'bg-[#b91c1c] text-white shadow-sm'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                  }`}
+                >
+                  <Icon size={14} /> {rt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => loadReport(true)}
+              disabled={loadingAi}
+              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-bold flex items-center gap-1.5"
+            >
+              {loadingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              AI viết nhận xét
+            </button>
+            <button
+              onClick={() => {
+                if (!data) return;
+                exportDirectiveReportDocx({ reportType, data: narrativeDraft ? { ...data, aiNarrative: narrativeDraft } : data });
+                toast.success('Đã xuất file Word (.docx) chuẩn văn bản Đảng');
+              }}
+              disabled={!data}
+              className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-[12px] font-bold flex items-center gap-1.5"
+            >
+              <FileText size={13} /> Xuất Word
+            </button>
+            <button
+              onClick={handleExportExcel}
+              disabled={!data}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold flex items-center gap-1.5"
+            >
+              <Download size={13} /> Xuất Excel
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
             {[
               { id: 'all', label: 'Tất cả' },
@@ -209,122 +199,155 @@ export default function DirectiveReportsTab({ onOpenTask }) {
             </div>
           )}
 
-          <select
-            value={issuingBody}
-            onChange={(e) => setIssuingBody(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[12px]"
-          >
-            <option value="">Tất cả chủ thể giao</option>
-            {ISSUING_BODIES.map((b) => <option key={b} value={b}>{b}</option>)}
-          </select>
-
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => loadReport(false)}
-              disabled={loading}
-              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-[12px] font-bold flex items-center gap-1.5"
+          {documents.length > 0 && (
+            <select
+              value={sourceDocumentId}
+              onChange={(e) => setSourceDocumentId(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[12px] max-w-[260px]"
             >
-              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Cập nhật
-            </button>
-            <button
-              onClick={() => loadReport(true)}
-              disabled={loadingAi}
-              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-bold flex items-center gap-1.5"
-            >
-              {loadingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              AI tổng hợp lời văn
-            </button>
-            <button
-              onClick={() => {
-                if (!data) return;
-                exportDirectiveReportDocx({ reportType, data });
-                toast.success('Đã xuất file Word (.docx) chuẩn thể thức văn bản Đảng');
-              }}
-              disabled={!data}
-              className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-[12px] font-bold flex items-center gap-1.5"
-            >
-              <FileText size={13} /> Xuất Word (.docx)
-            </button>
-            <button
-              onClick={handleExportExcel}
-              disabled={!data}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold flex items-center gap-1.5"
-            >
-              <Download size={13} /> Xuất Excel
-            </button>
-          </div>
+              <option value="">Tất cả nghị quyết / văn bản</option>
+              {documents.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.doc_code ? `[${d.doc_code}] ` : ''}{d.title}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
-      {/* KPI Strip từ CSDL thực tế */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+      {/* 4 số liệu cốt lõi */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { label: 'Tổng NV chỉ đạo', val: ov.total ?? 0, cls: 'text-slate-800 dark:text-white' },
-          { label: 'Đang theo dõi', val: ov.active ?? 0, cls: 'text-blue-600' },
-          { label: 'Đã hoàn thành', val: ov.completed ?? 0, cls: 'text-emerald-600' },
-          { label: 'Tỷ lệ HT', val: `${ov.completion_rate ?? 0}%`, cls: 'text-emerald-700' },
-          { label: 'Đúng hạn', val: `${ov.on_time_rate ?? 0}%`, cls: 'text-sky-600' },
-          { label: 'Sắp hạn (≤2N)', val: (ov.due_today ?? 0) + (ov.due_soon_2d ?? 0), cls: 'text-amber-600' },
+          { label: 'Tổng nhiệm vụ', val: ov.total ?? 0, cls: 'text-slate-800 dark:text-white' },
+          { label: 'Đang thực hiện', val: ov.active ?? 0, cls: 'text-blue-600' },
           { label: 'Quá hạn', val: ov.overdue ?? 0, cls: 'text-red-600' },
-          { label: 'Chờ kiểm tra', val: ov.pending_review ?? 0, cls: 'text-violet-600' },
+          { label: 'Đã hoàn thành', val: `${ov.completed ?? 0} (${ov.completion_rate ?? 0}%)`, cls: 'text-emerald-600' },
         ].map((k, idx) => (
-          <div key={idx} className="bg-white dark:bg-[#0f172a] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-            <p className="text-[10px] font-bold uppercase text-slate-400 truncate">{k.label}</p>
-            <p className={`text-xl font-black mt-1 ${k.cls}`}>{k.val}</p>
+          <div key={idx} className="bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+            <p className="text-[12px] font-semibold text-slate-500">{k.label}</p>
+            <p className={`text-2xl font-bold mt-1 tabular-nums ${k.cls}`}>{k.val}</p>
           </div>
         ))}
       </div>
 
-      {/* Lời văn AI tổng hợp (nếu người dùng yêu cầu) */}
-      {data?.aiNarrative && (
-        <div className="bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-5 space-y-2">
-          <p className="text-[11px] font-black uppercase text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
-            <Sparkles size={14} /> Bản tổng hợp lời văn AI (Bám 100% số liệu thực tế từ CSDL)
-          </p>
-          <div className="prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-[#0f172a] p-4 rounded-xl border border-indigo-100 dark:border-slate-800">
-            <ReactMarkdown>{data.aiNarrative}</ReactMarkdown>
+      {/* Lời văn AI (có nút chỉnh sửa trước khi xuất Word trình ký) */}
+      {(narrativeDraft || data?.aiNarrative) && (
+        <div className="bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11.5px] font-black uppercase text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+              <Sparkles size={14} /> Dự thảo nhận xét báo cáo (kiểm tra, chỉnh sửa trước khi xuất Word)
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (!editingNarrative && !narrativeDraft) setNarrativeDraft(data?.aiNarrative || '');
+                setEditingNarrative((v) => !v);
+              }}
+              className="px-3 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold flex items-center gap-1"
+            >
+              {editingNarrative ? <><Check size={12} /> Xong</> : <><Edit3 size={12} /> Sửa lời văn</>}
+            </button>
           </div>
+          {editingNarrative ? (
+            <textarea
+              rows={9}
+              value={narrativeDraft}
+              onChange={(e) => setNarrativeDraft(e.target.value)}
+              className="w-full p-3 rounded-xl bg-white dark:bg-[#0f172a] border border-indigo-200 dark:border-slate-700 text-[12.5px] leading-relaxed"
+            />
+          ) : (
+            <div className="prose prose-sm dark:prose-invert max-w-none bg-white dark:bg-[#0f172a] p-4 rounded-xl border border-indigo-100 dark:border-slate-800">
+              <ReactMarkdown>{narrativeDraft || data.aiNarrative}</ReactMarkdown>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Nội dung chi tiết theo từng loại báo cáo */}
       {loading ? (
-        <div className="p-12 text-center text-slate-400">Đang tổng hợp số liệu từ cơ sở dữ liệu...</div>
+        <div className="p-10 text-center text-slate-400 text-[13px]">Đang tổng hợp số liệu...</div>
       ) : (
         <>
-          {/* Bảng theo Cơ quan, đơn vị (cho weekly, meeting, by_agency) */}
-          {['weekly', 'meeting', 'by_agency'].includes(reportType) && (
+          {reportType === 'by_document' && (
             <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 font-black text-[14px]">
-                Thống kê kết quả thực hiện theo Cơ quan, đơn vị
-              </div>
+              {(sec.byDocument || []).length === 0 ? (
+                <div className="p-8 text-center text-slate-400 text-[13px]">Chưa có dữ liệu trong kỳ báo cáo.</div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(sec.byDocument || []).map((d, idx) => (
+                    <div key={idx} className="p-4 space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {d.doc_code && d.doc_code !== '—' && (
+                              <span className="px-2 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 text-[11px] font-black">
+                                {d.doc_code}
+                              </span>
+                            )}
+                            <span className="text-[14.5px] font-semibold text-slate-800 dark:text-white">{d.doc_title}</span>
+                          </div>
+                          <p className="text-[12px] text-slate-500 mt-1 tabular-nums">Ngày BH: {fmtDateVn(d.issued_date)}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold">Tổng: {d.total}</span>
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold">Xong: {d.completed} ({d.completion_rate}%)</span>
+                          {d.overdue > 0 && (
+                            <span className="px-2.5 py-1 rounded-lg bg-red-100 text-red-700 font-black">Quá hạn: {d.overdue}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(d.tasks || []).map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => onOpenTask?.(t.id)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                              t.tracking_closed
+                                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300'
+                                : t.is_overdue
+                                ? 'bg-red-50/70 border-red-200 text-red-700 dark:bg-red-950/30 dark:text-red-300'
+                                : 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 hover:border-blue-400'
+                            }`}
+                          >
+                            {t.lead_agency_name}: {t.tracking_closed ? 'Đã xong' : t.is_overdue ? 'Quá hạn' : 'Đang làm'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(reportType === 'by_agency' || reportType === 'meeting') && (
+            <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full text-[12px] text-left border-collapse min-w-[700px]">
+                <table className="w-full text-[13.5px] text-left border-collapse min-w-[600px]">
                   <thead>
-                    <tr className="bg-slate-50 dark:bg-slate-800 text-[10px] font-black uppercase text-slate-500">
-                      <th className="p-3">Cơ quan, đơn vị</th>
-                      <th className="p-3 text-center">Tổng giao</th>
-                      <th className="p-3 text-center">Hoàn thành</th>
-                      <th className="p-3 text-center">Tỷ lệ HT</th>
-                      <th className="p-3 text-center">Tỷ lệ đúng hạn</th>
-                      <th className="p-3 text-center">Quá hạn</th>
-                      <th className="p-3 text-center">Tồn đọng</th>
+                    <tr className="bg-slate-50 dark:bg-slate-800 text-[11.5px] font-semibold uppercase text-slate-600">
+                      <th className="py-3.5 px-4">Cơ quan, đơn vị tham mưu</th>
+                      <th className="py-3.5 px-4 text-center">Tổng giao</th>
+                      <th className="py-3.5 px-4 text-center">Hoàn thành</th>
+                      <th className="py-3.5 px-4 text-center">Tỷ lệ HT</th>
+                      <th className="py-3.5 px-4 text-center">Quá hạn</th>
+                      <th className="py-3.5 px-4 text-center">Chưa xong</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {(sec.byAgency || []).map((a, idx) => (
                       <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="p-3 font-bold text-slate-800 dark:text-white">{a.agency_name}</td>
-                        <td className="p-3 text-center font-black">{a.total}</td>
-                        <td className="p-3 text-center font-bold text-emerald-600">{a.completed}</td>
-                        <td className="p-3 text-center font-bold">{a.completion_rate}%</td>
-                        <td className="p-3 text-center font-bold text-sky-600">{a.on_time_rate}%</td>
-                        <td className="p-3 text-center font-black text-red-600">{a.overdue}</td>
-                        <td className="p-3 text-center">{a.backlog_tasks?.length || 0}</td>
+                        <td className="py-3.5 px-4 font-medium text-slate-800 dark:text-white">{a.agency_name}</td>
+                        <td className="py-3.5 px-4 text-center font-semibold tabular-nums">{a.total}</td>
+                        <td className="py-3.5 px-4 text-center font-semibold text-emerald-600 tabular-nums">{a.completed}</td>
+                        <td className="py-3.5 px-4 text-center font-semibold tabular-nums">{a.completion_rate}%</td>
+                        <td className="py-3.5 px-4 text-center font-semibold text-red-600 tabular-nums">{a.overdue}</td>
+                        <td className="py-3.5 px-4 text-center tabular-nums">{a.backlog_tasks?.length || 0}</td>
                       </tr>
                     ))}
                     {(sec.byAgency || []).length === 0 && (
-                      <tr><td colSpan={7} className="p-8 text-center text-slate-400">Chưa có dữ liệu trong kỳ báo cáo.</td></tr>
+                      <tr><td colSpan={6} className="p-8 text-center text-slate-400">Chưa có dữ liệu.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -332,102 +355,24 @@ export default function DirectiveReportsTab({ onOpenTask }) {
             </div>
           )}
 
-          {/* Bảng theo Chuyên viên Văn phòng (Mục 10: Tách bạch kết quả cơ quan vs kết quả theo dõi chuyên viên) */}
-          {reportType === 'by_specialist' && (
-            <div className="space-y-3">
-              <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-[12px] text-blue-900 dark:text-blue-200 flex items-start gap-2">
-                <Info size={16} className="shrink-0 mt-0.5 text-blue-600" />
-                <span>
-                  <strong>Nguyên tắc đánh giá tách bạch:</strong> Bảng dưới thống kê riêng công tác theo dõi, đôn đốc, kiểm tra hồ sơ của chuyên viên Văn phòng và KHÔNG đánh đồng kết quả thực hiện của cơ quan được giao với kết quả công tác của chuyên viên.
-                </span>
-              </div>
-
-              <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-[12px] text-left border-collapse min-w-[780px]">
-                    <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-800 text-[10px] font-black uppercase text-slate-500">
-                        <th className="p-3">Chuyên viên Văn phòng</th>
-                        <th className="p-3 text-center">NV chỉ đạo giao theo dõi</th>
-                        <th className="p-3 text-center">Đã thực hiện đôn đốc</th>
-                        <th className="p-3 text-center">Hồ sơ đã kiểm tra</th>
-                        <th className="p-3 text-center">Hồ sơ chưa xử lý</th>
-                        <th className="p-3 text-center">NV nội bộ liên kết (HT/Tổng)</th>
-                        <th className="p-3 text-center text-slate-400">Tham khảo: Cơ quan HT / Quá hạn</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {(sec.bySpecialist || []).map((s, idx) => (
-                        <tr key={idx}>
-                          <td className="p-3 font-bold text-slate-800 dark:text-white">{s.specialist_name}</td>
-                          <td className="p-3 text-center font-black">{s.assigned_to_monitor}</td>
-                          <td className="p-3 text-center font-bold text-blue-600">{s.urged_tasks_count}</td>
-                          <td className="p-3 text-center font-bold text-emerald-600">{s.checked_reports_count}</td>
-                          <td className="p-3 text-center font-bold text-amber-600">{s.unchecked_reports_count}</td>
-                          <td className="p-3 text-center font-bold">
-                            {s.linked_internal_tasks_completed} / {s.linked_internal_tasks_total}
-                          </td>
-                          <td className="p-3 text-center text-slate-500">
-                            {s.agency_completed_count} HT / <span className="text-red-500">{s.agency_overdue_count} QH</span>
-                          </td>
-                        </tr>
-                      ))}
-                      {(sec.bySpecialist || []).length === 0 && (
-                        <tr><td colSpan={7} className="p-8 text-center text-slate-400">Chưa có dữ liệu phân công chuyên viên.</td></tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Danh sách quá hạn, sắp hạn & khó khăn vướng mắc (daily, weekly, meeting) */}
-          {['daily', 'weekly', 'meeting'].includes(reportType) && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
-                <h4 className="text-[13px] font-black text-red-700 dark:text-red-400 flex items-center gap-1.5">
-                  <AlertTriangle size={15} /> Nhiệm vụ quá hạn & đến hạn ({(sec.overdue || []).length + (sec.dueToday || []).length})
-                </h4>
-                {[...(sec.overdue || []), ...(sec.dueToday || [])].slice(0, 15).map((t) => (
+          {reportType === 'meeting' && ((sec.overdue || []).length > 0 || (sec.dueToday || []).length > 0) && (
+            <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+              <h4 className="text-[13px] font-black text-red-700 dark:text-red-400 flex items-center gap-1.5">
+                <AlertTriangle size={15} /> Nhiệm vụ quá hạn, đến hạn cần báo cáo Thường trực / BTV ({(sec.overdue || []).length + (sec.dueToday || []).length})
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {[...(sec.overdue || []), ...(sec.dueToday || [])].slice(0, 16).map((t) => (
                   <div
                     key={t.id}
                     onClick={() => onOpenTask?.(t.id)}
                     className="p-3 rounded-xl bg-red-50/50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/40 cursor-pointer hover:border-red-400 text-[12px]"
                   >
-                    <p className="font-bold text-slate-800 dark:text-white">[{t.task_code}] {t.title}</p>
+                    <p className="font-bold text-slate-800 dark:text-white">{t.title}</p>
                     <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                       {t.lead_agency_name} • Hạn: <strong className="text-red-600">{fmtDateVn(t.due_date)}</strong>
                     </p>
                   </div>
                 ))}
-                {(sec.overdue || []).length + (sec.dueToday || []).length === 0 && (
-                  <p className="text-[12px] text-slate-400 italic py-4 text-center">Không có nhiệm vụ quá hạn hoặc đến hạn hôm nay.</p>
-                )}
-              </div>
-
-              <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
-                <h4 className="text-[13px] font-black text-amber-700 dark:text-amber-400">
-                  Khó khăn, vướng mắc & Chờ lãnh đạo xử lý ({(sec.difficulties || []).length + (sec.pendingReview || []).length})
-                </h4>
-                {[...(sec.difficulties || []), ...(sec.pendingReview || [])]
-                  .filter((v, i, arr) => arr.findIndex((x) => x.id === v.id) === i)
-                  .slice(0, 15)
-                  .map((t) => (
-                    <div
-                      key={t.id}
-                      onClick={() => onOpenTask?.(t.id)}
-                      className="p-3 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40 cursor-pointer hover:border-amber-400 text-[12px]"
-                    >
-                      <p className="font-bold text-slate-800 dark:text-white">[{t.task_code}] {t.title}</p>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                        {t.lead_agency_name} {t.difficulties ? `• Khó khăn: ${t.difficulties}` : '• Đã gửi báo cáo chờ kiểm tra'}
-                      </p>
-                    </div>
-                  ))}
-                {(sec.difficulties || []).length + (sec.pendingReview || []).length === 0 && (
-                  <p className="text-[12px] text-slate-400 italic py-4 text-center">Không có vướng mắc hoặc hồ sơ tồn đọng chờ xử lý.</p>
-                )}
               </div>
             </div>
           )}

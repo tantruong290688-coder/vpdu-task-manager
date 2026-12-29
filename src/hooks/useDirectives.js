@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
-import { getTodayVnStr } from '../lib/directiveConstants';
+import { getTodayVnStr, taskNeedsClarification } from '../lib/directiveConstants';
 
 const EMPTY_DIRECTIVE_STATS = {
   total: 0,
@@ -138,7 +138,7 @@ export function useDirectiveTasks(filters = {}) {
           office_leader:profiles!directive_tasks_office_leader_id_fkey(id, full_name, position),
           source_document:directive_documents!directive_tasks_source_document_id_fkey(id, doc_code, title, issued_date, storage_url),
           directive_reports(id, report_number, report_date, review_status, ai_assessment),
-          directive_evidences(id, title, verification_status),
+          directive_evidences(id, title, file_name, storage_url, verification_status, created_at),
           directive_task_internal_links(id, internal_task_id, specialist_id, link_type)
         `)
         .order('tracking_closed', { ascending: true })
@@ -149,6 +149,7 @@ export function useDirectiveTasks(filters = {}) {
       if (filters.leadAgencyId) q = q.eq('lead_agency_id', filters.leadAgencyId);
       if (filters.monitorSpecialistId) q = q.eq('monitor_specialist_id', filters.monitorSpecialistId);
       if (filters.businessStatus) q = q.eq('business_status', filters.businessStatus);
+      if (filters.sourceDocumentId) q = q.eq('source_document_id', filters.sourceDocumentId);
       if (filters.startDate) q = q.gte('assigned_date', filters.startDate);
       if (filters.endDate) q = q.lte('assigned_date', filters.endDate);
 
@@ -163,6 +164,18 @@ export function useDirectiveTasks(filters = {}) {
       if (filters.quickFilter) {
         const isActive = (t) => !t.tracking_closed && !['completed_verified', 'closed', 'cancelled', 'replaced'].includes(t.business_status);
         switch (filters.quickFilter) {
+          case 'active':
+            list = list.filter((t) => isActive(t));
+            break;
+          case 'not_started':
+            list = list.filter((t) => isActive(t) && (t.business_status === 'assigned' || t.business_status === 'pending_confirm') && Number(t.progress || 0) === 0);
+            break;
+          case 'in_progress':
+            list = list.filter((t) => isActive(t) && (t.business_status === 'in_progress' || Number(t.progress || 0) > 0));
+            break;
+          case 'needs_clarification':
+            list = list.filter((t) => taskNeedsClarification(t));
+            break;
           case 'overdue':
             list = list.filter((t) => isActive(t) && t.due_date && t.due_date < today);
             break;

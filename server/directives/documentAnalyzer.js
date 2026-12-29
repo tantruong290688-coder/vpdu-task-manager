@@ -129,7 +129,7 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
       .from('directive_documents')
       .update({
         allow_ai_processing: true,
-        security_checked_by: profile.id,
+        security_checked_by: profile?.id || null,
         security_checked_at: new Date().toISOString(),
       })
       .eq('id', existingDoc.id);
@@ -234,13 +234,13 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
         summary: summary || null,
         security_level: effectiveSecurityLevel,
         allow_ai_processing: true,
-        security_checked_by: profile.id,
+        security_checked_by: profile?.id || null,
         security_checked_at: new Date().toISOString(),
         extracted_text: effectiveText || null,
         content_sha256: contentSha256,
         normalized_signature: normalizedSignature,
         ai_status: 'processing',
-        uploaded_by: profile.id,
+        uploaded_by: profile?.id || null,
       })
       .select('id')
       .single();
@@ -324,8 +324,12 @@ ${JSON.stringify(closedTasks)}
    - "informational": Văn bản chỉ mang tính thông tin, không phát sinh nhiệm vụ
 2. TUYỆT ĐỐI KHÔNG suy diễn nội dung, thời hạn, cơ quan chịu trách nhiệm hoặc kết quả không có trong tài liệu. Nếu tài liệu không ghi hạn hoàn thành -> để null.
 3. MỖI đề xuất nhiệm vụ hoặc liên kết PHẢI có trích dẫn nguyên văn ("citation_quote") và vị trí trang/mục/khoản cụ thể ("citation_location") từ tài liệu nguồn.
-4. Đối chiếu với danh sách nhiệm vụ ĐANG THEO DÕI để KHÔNG tạo trùng nhiệm vụ. Nếu văn bản nhắc lại, điều chỉnh, gia hạn, báo cáo hoặc hủy nhiệm vụ đã có -> gán "target_directive_task_id" tương ứng.
+4. Đối chiếu với danh sách nhiệm vụ ĐANG THEO DÕI để KHÔNG tạo trùng nhiệm vụ.
+   - ĐẶC BIỆT CHÚ Ý: Nếu văn bản đầu vào là Kế hoạch, Chương trình hành động, Báo cáo, Đề án, Tờ trình, Quy chế hoặc văn bản đã được cơ quan tham mưu xây dựng/ban hành để thực hiện một nhiệm vụ ĐANG THEO DÕI -> phân loại "result_report" (hoặc "evidence_submission"), gán đúng "target_directive_task_id" của nhiệm vụ đó, đặt proposal_type = "attach_report" và ghi rõ "is_final_product": true nếu văn bản là sản phẩm hoàn chỉnh đáp ứng yêu cầu nhiệm vụ.
+   - Nếu văn bản nhắc lại, điều chỉnh, gia hạn hoặc hủy nhiệm vụ đã có -> gán "target_directive_task_id" tương ứng.
 5. Nếu văn bản mới liên quan đến nhiệm vụ ĐÃ KẾT THÚC THEO DÕI và làm thay đổi trực tiếp kết quả đã xác nhận -> chỉ tạo đề xuất loại "reopen_review" (KHÔNG tự mở lại).
+6. Mỗi nhiệm vụ mới phải xác định đủ 6 nội dung: căn cứ giao nhiệm vụ (citation), nội dung nhiệm vụ (trọng tâm tham mưu xây dựng kế hoạch/văn bản gì cho BTV/Đảng ủy), cơ quan chủ trì/tham mưu, cơ quan phối hợp, thời hạn thực hiện, sản phẩm/kết quả cần đạt.
+   Nếu văn bản KHÔNG ghi rõ cơ quan chủ trì hoặc thời hạn -> để null, liệt kê vào "missing_fields" và ghi "clarification_note" để Văn phòng Đảng ủy tham mưu cấp có thẩm quyền xem xét, chỉ đạo (TUYỆT ĐỐI không tự đoán).
 
 === ĐỊNH DẠNG ĐẦU RA (CHỈ TRẢ VỀ JSON THUẦN, KHÔNG MARKDOWN) ===
 {
@@ -357,7 +361,10 @@ ${JSON.stringify(closedTasks)}
         "due_date": "YYYY-MM-DD nếu văn bản ghi rõ, hoặc null",
         "required_product": "Sản phẩm yêu cầu (báo cáo, kế hoạch, đề án...) nếu văn bản ghi, hoặc null",
         "required_indicators": ["Chỉ tiêu cụ thể 1 nếu có"],
-        "report_summary": "Nếu là báo cáo kết quả: tóm tắt nội dung báo cáo"
+        "missing_fields": ["lead_agency | due_date | required_product — các nội dung văn bản KHÔNG ghi rõ"],
+        "clarification_note": "Gợi ý nội dung Văn phòng cần tham mưu làm rõ (nếu có), hoặc null",
+        "is_final_product": true,
+        "report_summary": "Nếu là văn bản sản phẩm/kế hoạch/báo cáo kết quả: tóm tắt ngắn gọn văn bản đã xây dựng đáp ứng nhiệm vụ"
       }
     }
   ]
@@ -372,6 +379,7 @@ ${JSON.stringify(closedTasks)}
       temperature: 0.15,
       maxOutputTokens: 6144,
       modelPriority: 'smart',
+      jsonMode: true,
     });
 
     const parsed = parseAiJson(aiText);
@@ -413,6 +421,26 @@ ${JSON.stringify(closedTasks)}
             (a.short_name && lower.includes(a.short_name.toLowerCase()))
         );
         if (found) pData.lead_agency_id = found.id;
+      }
+
+      // Bước 2 (quy trình): ghi nhận nhiệm vụ chưa xác định rõ trách nhiệm hoặc thời hạn để Văn phòng tham mưu
+      if (pType === 'create_task') {
+        const allowed = new Set(['lead_agency', 'due_date', 'required_product']);
+        const missing = new Set(
+          (Array.isArray(pData.missing_fields) ? pData.missing_fields : []).filter((f) => allowed.has(f))
+        );
+        const leadName = String(pData.lead_agency_name || '').trim();
+        if (!leadName || /chưa xác định|không rõ|null/i.test(leadName)) {
+          missing.add('lead_agency');
+          pData.lead_agency_name = null;
+        }
+        if (!pData.due_date || !/^\d{4}-\d{2}-\d{2}$/.test(String(pData.due_date))) {
+          missing.add('due_date');
+          pData.due_date = null;
+        }
+        if (!String(pData.required_product || '').trim()) missing.add('required_product');
+        pData.missing_fields = [...missing];
+        pData.needs_clarification = missing.has('lead_agency') || missing.has('due_date');
       }
 
       return {
@@ -458,14 +486,15 @@ ${JSON.stringify(closedTasks)}
       .eq('id', targetDocId);
 
     // Ghi nhật ký kiểm toán phân tích AI
+    const clarifyCount = proposalRows.filter((r) => r.proposed_data?.needs_clarification).length;
     await db.from('directive_audit_logs').insert({
       document_id: targetDocId,
-      actor_id: profile.id,
-      actor_name: profile.full_name || profile.email,
-      actor_role: profile.role,
+      actor_id: profile?.id || null,
+      actor_name: profile?.full_name || profile?.email || 'Hệ thống AI tự động',
+      actor_role: profile?.role || 'system',
       action_type: 'ai_analyze_document',
-      summary: `AI phân tích văn bản "${effectiveTitle}" -> phân loại: ${docClass}, ${insertedProposals.length} đề xuất chờ Văn phòng xác nhận`,
-      after_data: { doc_classification: docClass, proposals_count: insertedProposals.length, model },
+      summary: `AI phân tích văn bản "${effectiveTitle}" -> phân loại: ${docClass}, ${insertedProposals.length} đề xuất chờ Văn phòng xác nhận${clarifyCount ? `, ${clarifyCount} nhiệm vụ chưa rõ trách nhiệm/thời hạn cần tham mưu` : ''}`,
+      after_data: { doc_classification: docClass, proposals_count: insertedProposals.length, needs_clarification: clarifyCount, model },
     });
 
     return {

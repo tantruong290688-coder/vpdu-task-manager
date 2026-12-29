@@ -175,8 +175,58 @@ async function fetchDriveFileText({ file, apiKey, accessToken }) {
   return '';
 }
 
+const RESULT_FOLDER_REGEX = /(k[eế]t\s*qu[aả]|b[aá]o\s*c[aá]o|minh\s*ch[uứ]ng|s[aả]n\s*ph[aẩ]m|ket[_\s-]*qua|bao[_\s-]*cao|minh[_\s-]*chung)/i;
+
+/**
+ * Liệt kê toàn bộ tệp trong thư mục nguồn và các thư mục con (tối đa maxDepth cấp),
+ * có phân trang (nextPageToken) để không bỏ sót khi thư mục có hơn 100 tệp.
+ */
+async function listDriveFilesRecursive({ folderId, accessToken, apiKey, maxDepth = 2, maxFiles = 300 }) {
+  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+  const keyParam = !accessToken && apiKey ? `&key=${encodeURIComponent(apiKey)}` : '';
+  const fields = encodeURIComponent('nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,md5Checksum)');
+  const results = [];
+  const queue = [{ id: folderId, depth: 0, path: '' }];
+
+  while (queue.length > 0 && results.length < maxFiles) {
+    const { id, depth, path } = queue.shift();
+    let pageToken = '';
+    do {
+      const q = encodeURIComponent(`'${id}' in parents and trashed = false`);
+      const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true${
+        pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+      }${keyParam}`;
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        if (depth === 0) {
+          const errText = await response.text().catch(() => '');
+          throw new Error(
+            `Không thể đọc thư mục Google Drive (HTTP ${response.status}). Kiểm tra Google Drive API đã bật và quyền chia sẻ thư mục (${folderId}). Chi tiết: ${errText.slice(0, 220)}`
+          );
+        }
+        break; // Bỏ qua thư mục con không đọc được
+      }
+      const json = await response.json();
+      for (const f of Array.isArray(json.files) ? json.files : []) {
+        if (f.mimeType === 'application/vnd.google-apps.folder') {
+          if (depth < maxDepth) queue.push({ id: f.id, depth: depth + 1, path: path ? `${path}/${f.name}` : f.name });
+          continue;
+        }
+        results.push({ ...f, folderPath: path });
+        if (results.length >= maxFiles) break;
+      }
+      pageToken = json.nextPageToken || '';
+    } while (pageToken && results.length < maxFiles);
+  }
+  return results;
+}
+
 /**
  * Đồng bộ danh sách văn bản nguồn từ thư mục Google Drive (Mục 4 & 14).
+ * - Quét cả thư mục con (VD: "01. Văn bản giao nhiệm vụ", "02. Kết quả - Minh chứng").
+ * - Tệp trong thư mục con có tên chứa "Kết quả / Báo cáo / Minh chứng / Sản phẩm" được xếp nhóm
+ *   "Báo cáo, kết quả và minh chứng" để AI đối chiếu sản phẩm đầu ra (Bước 4).
+ * - Có thể chạy bởi người dùng (auth có profile) hoặc tác vụ hệ thống (profile = null).
  * Hỗ trợ 3 phương thức xác thực (ưu tiên theo thứ tự):
  *  1. GOOGLE_SERVICE_ACCOUNT_JSON (khuyên dùng cho thư mục riêng tư)
  *  2. GOOGLE_DRIVE_ACCESS_TOKEN
@@ -234,23 +284,7 @@ export async function syncGoogleDriveSourceFolder({ auth, payload }) {
     };
   }
 
-  const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-  const fields = encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,md5Checksum)');
-  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&pageSize=50&supportsAllDrives=true&includeItemsFromAllDrives=true${
-    !accessToken && apiKey ? `&key=${encodeURIComponent(apiKey)}` : ''
-  }`;
-
-  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
-  const response = await fetch(url, { headers });
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(
-      `Không thể đọc thư mục Google Drive (HTTP ${response.status}). Kiểm tra Google Drive API đã bật và quyền chia sẻ thư mục (${folderId}). Chi tiết: ${errText.slice(0, 220)}`
-    );
-  }
-
-  const json = await response.json();
-  const files = Array.isArray(json.files) ? json.files : [];
+  const files = await listDriveFilesRecursive({ folderId, accessToken, apiKey });
 
   let synced = 0;
   let skipped = 0;
@@ -316,11 +350,15 @@ export async function syncGoogleDriveSourceFolder({ auth, payload }) {
       continue;
     }
 
+    const inferredCategory = RESULT_FOLDER_REGEX.test(file.folderPath || '')
+      ? 'bao_cao_ket_qua_minh_chung'
+      : payload?.defaultCategory || 'chi_dao_dang_uy';
+
     const { data: inserted, error: insErr } = await db
       .from('directive_documents')
       .insert({
         title: file.name.replace(/\.[^.]+$/, ''),
-        category: payload?.defaultCategory || 'chi_dao_dang_uy',
+        category: inferredCategory,
         security_level: 'noi_bo',
         allow_ai_processing: false, // Văn phòng xác nhận phạm vi bảo mật trước khi chạy AI
         source_type: 'gdrive',
@@ -332,9 +370,9 @@ export async function syncGoogleDriveSourceFolder({ auth, payload }) {
         content_sha256: contentSha256,
         extracted_text: extractedText || null,
         ai_status: 'pending',
-        uploaded_by: profile.id,
+        uploaded_by: profile?.id || null,
       })
-      .select('id, title, file_name')
+      .select('id, title, file_name, category')
       .single();
 
     if (!insErr && inserted) {
@@ -352,14 +390,14 @@ export async function syncGoogleDriveSourceFolder({ auth, payload }) {
       folder_id: folderId,
       last_synced_at: new Date().toISOString(),
     },
-    updated_by: profile.id,
+    updated_by: profile?.id || null,
     updated_at: new Date().toISOString(),
   });
 
   await db.from('directive_audit_logs').insert({
-    actor_id: profile.id,
-    actor_name: profile.full_name || profile.email,
-    actor_role: profile.role,
+    actor_id: profile?.id || null,
+    actor_name: profile?.full_name || profile?.email || 'Hệ thống đồng bộ tự động',
+    actor_role: profile?.role || 'system',
     action_type: 'gdrive_sync',
     summary: `Đồng bộ Google Drive (${authMode}): thêm mới ${synced} văn bản, bỏ qua ${skipped} trùng lặp, chặn bảo mật ${blockedSecurity} tệp.`,
     after_data: { folderId, authMode, synced, skipped, blockedSecurity },

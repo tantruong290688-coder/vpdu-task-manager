@@ -12,6 +12,7 @@ import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { getGeminiModelList } from '../server/directives/geminiClient.js';
 
 /* global process */
 
@@ -148,7 +149,7 @@ Trả về JSON thuần (không markdown fence):
 Tối đa 5 minh chứng KPI. KHÔNG tự xếp loại cán bộ.
       `.trim();
 
-      const models   = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+      const models   = getGeminiModelList('smart');
       const genAI    = new GoogleGenerativeAI(geminiApiKey);
       let aiText     = null;
       let modelUsed  = null;
@@ -156,7 +157,10 @@ Tối đa 5 minh chứng KPI. KHÔNG tự xếp loại cán bộ.
 
       for (const m of models) {
         try {
-          const mdl    = genAI.getGenerativeModel({ model: m, generationConfig: { temperature: 0.3, maxOutputTokens: 4096 } });
+          const mdl    = genAI.getGenerativeModel({
+            model: m,
+            generationConfig: { temperature: 0.3, maxOutputTokens: 4096, responseMimeType: 'application/json' },
+          });
           const result = await mdl.generateContent(prompt);
           aiText    = result.response.text();
           modelUsed = m;

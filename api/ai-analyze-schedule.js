@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createClient } from '@supabase/supabase-js';
+import { getGeminiModelList } from '../server/directives/geminiClient.js';
 
 /* global process */
 
@@ -60,12 +61,8 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Kích thước tệp đính kèm vượt mức cho phép phân tích.' });
   }
 
-  // Danh sách models chuẩn hóa để dự phòng (ưu tiên gemini-3.5-flash cho tác vụ bóc tách lịch phức tạp)
-  const candidateModels = [
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash"
-  ];
+  // Danh sách models chuẩn hóa tập trung (ưu tiên mô hình miễn phí thông minh nhất)
+  const candidateModels = getGeminiModelList('smart');
 
   let filePart = null;
   if (fileData) {

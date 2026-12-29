@@ -1,636 +1,660 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import {
-  Search, Plus, Download, Eye, UserCheck, Lock, AlertTriangle,
-  FileText, Paperclip, Filter, RefreshCw, Trash2, Loader2, Columns3, LayoutList,
+  Search, Download, Eye, CheckCircle2, AlertTriangle,
+  FileText, RefreshCw, Trash2, Loader2, BellRing, Send,
+  Sparkles, Copy, ExternalLink, Building2, X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
-import { canAssignDirectiveSpecialist, canManageDirectives } from '../../lib/permissions';
+import { canManageDirectives } from '../../lib/permissions';
 import {
   DIRECTIVE_STATUS_MAP,
-  ISSUING_BODIES,
   fmtDateVn,
   getDirectiveDeadlineState,
+  getTodayVnStr,
+  taskNeedsClarification,
 } from '../../lib/directiveConstants';
-
-const QUICK_FILTERS = [
-  { id: '', label: 'Tất cả' },
-  { id: 'overdue', label: 'Quá hạn' },
-  { id: 'due_today', label: 'Hạn hôm nay' },
-  { id: 'due_soon', label: 'Sắp hạn (≤2 ngày)' },
-  { id: 'pending_review', label: 'Chờ kiểm tra' },
-  { id: 'needs_supplement', label: 'Yêu cầu bổ sung' },
-  { id: 'unassigned', label: 'Chưa giao CV theo dõi' },
-  { id: 'difficulties', label: 'Có khó khăn' },
-  { id: 'closed', label: 'Đã kết thúc theo dõi' },
-];
+import { draftUrgeWithAi } from '../../services/directiveService';
+import {
+  buildAgencyZaloUrgeText,
+  buildZaloBriefingText,
+  exportUrgeDraftDocx,
+} from '../../utils/exportDirectiveDocx';
 
 export default function DirectiveLedgerTab({
   tasks = [],
+  allTasks = [],
   isLoading,
   filters,
   onFiltersChange,
   agencies = [],
-  profiles = [],
   onOpenDetail,
-  onCreateNew,
-  onAssignSpecialist,
   onDeleteTask,
   deletingTaskId = null,
   onRefresh,
+  defaultUrgeMode = false,
 }) {
   const { profile } = useAuth();
-  const [showAdvFilters, setShowAdvFilters] = useState(false);
-  // Mặc định hiển thị Gọn (vừa khít màn hình laptop không cần cuộn ngang) cho lãnh đạo dễ đọc
-  const [viewMode, setViewMode] = useState('compact'); // 'compact' | 'full'
+  const [urgeMode, setUrgeMode] = useState(defaultUrgeMode);
+  const [draftingKey, setDraftingKey] = useState(null);
+  const [draftText, setDraftText] = useState('');
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftTaskRef, setDraftTaskRef] = useState(null);
 
-  const canCreate = profile?.role !== 'viewer' && profile?.role !== 'agency';
-  const canAssign = canAssignDirectiveSpecialist(profile);
   const canDelete = canManageDirectives(profile);
-  const specialists = profiles.filter((p) => ['specialist', 'staff', 'manager', 'admin'].includes(p.role));
+  const todayVn = getTodayVnStr();
+
+  // Đếm nhanh các nhóm chính trực tiếp trên nút lọc (bỏ toàn bộ thẻ KPI rối mắt)
+  const counts = useMemo(() => {
+    const [y, m, d] = todayVn.split('-').map(Number);
+    const in2d = new Date(Date.UTC(y, m - 1, d + 2)).toISOString().slice(0, 10);
+    const isClosed = (t) => t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status);
+    const isActive = (t) => !isClosed(t) && !['cancelled', 'replaced'].includes(t.business_status);
+
+    return {
+      all: allTasks.length,
+      active: allTasks.filter(isActive).length,
+      overdue: allTasks.filter((t) => isActive(t) && t.due_date && t.due_date < todayVn).length,
+      dueSoon: allTasks.filter((t) => isActive(t) && t.due_date && t.due_date >= todayVn && t.due_date <= in2d).length,
+      closed: allTasks.filter(isClosed).length,
+    };
+  }, [allTasks, todayVn]);
+
+  // Gom nhóm nhiệm vụ chưa xong theo từng cơ quan để đôn đốc nhanh
+  const agencyUrgeGroups = useMemo(() => {
+    const [y, m, d] = todayVn.split('-').map(Number);
+    const in2d = new Date(Date.UTC(y, m - 1, d + 2)).toISOString().slice(0, 10);
+    const isOpen = (t) =>
+      !t.tracking_closed && !['completed_verified', 'closed', 'cancelled', 'replaced'].includes(t.business_status);
+
+    const openTasks = allTasks.filter(isOpen);
+    const map = new Map();
+    for (const t of openTasks) {
+      const name = t.lead_agency_name || 'Chưa xác định cơ quan tham mưu';
+      if (!map.has(name)) {
+        map.set(name, { agencyName: name, tasks: [], overdueCount: 0, dueSoonCount: 0 });
+      }
+      const g = map.get(name);
+      g.tasks.push(t);
+      if (t.due_date && t.due_date < todayVn) g.overdueCount++;
+      else if (t.due_date && t.due_date >= todayVn && t.due_date <= in2d) g.dueSoonCount++;
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.overdueCount - a.overdueCount || b.dueSoonCount - a.dueSoonCount || b.tasks.length - a.tasks.length
+    );
+  }, [allTasks, todayVn]);
+
+  const statusTabs = [
+    { id: '', label: 'Tất cả', count: counts.all },
+    { id: 'active', label: 'Đang thực hiện', count: counts.active },
+    { id: 'overdue', label: 'Quá hạn', count: counts.overdue, danger: counts.overdue > 0 },
+    { id: 'due_soon', label: 'Sắp hạn (≤2N)', count: counts.dueSoon, warn: counts.dueSoon > 0 },
+    { id: 'closed', label: 'Đã hoàn thành', count: counts.closed, success: true },
+  ];
+
+  const handleCopyBriefingZalo = async () => {
+    try {
+      await navigator.clipboard.writeText(buildZaloBriefingText(allTasks));
+      toast.success('Đã sao chép bản tin nhanh — dán thẳng vào nhóm Zalo!');
+    } catch {
+      toast.error('Không thể tự động sao chép.');
+    }
+  };
+
+  const handleCopyAgencyZalo = async (group) => {
+    try {
+      await navigator.clipboard.writeText(buildAgencyZaloUrgeText(group.agencyName, group.tasks));
+      toast.success(`Đã sao chép tin nhắn đôn đốc gửi Zalo cho ${group.agencyName}`);
+    } catch {
+      toast.error('Không thể tự động sao chép.');
+    }
+  };
+
+  const handleDraftAgencyUrge = async (group) => {
+    const key = `agency:${group.agencyName}`;
+    setDraftingKey(key);
+    try {
+      const ids = group.tasks.map((t) => t.id);
+      const res = await draftUrgeWithAi({
+        directiveTaskIds: ids,
+        extraNote: `Đôn đốc ${group.agencyName} hoàn thiện kế hoạch/văn bản tham mưu (${ids.length} nhiệm vụ).`,
+      });
+      setDraftText(res.draft || '');
+      setDraftTitle(`Công văn đôn đốc ${group.agencyName} (${ids.length} nhiệm vụ)`);
+      setDraftTaskRef({
+        task_code: group.agencyName.slice(0, 20),
+        lead_agency_name: group.agencyName,
+        title: `các nhiệm vụ tham mưu kế hoạch cho BTV Đảng ủy (${ids.length} nhiệm vụ)`,
+      });
+      toast.success(`AI đã soạn dự thảo đôn đốc cho ${group.agencyName}`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setDraftingKey(null);
+    }
+  };
 
   const exportExcel = async () => {
     if (!tasks.length) return toast.error('Không có dữ liệu để xuất Excel');
     try {
       const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet('Sổ theo dõi NV chỉ đạo');
+      const ws = wb.addWorksheet('Theo dõi tham mưu BTV');
       ws.columns = [
-        { header: 'Mã nhiệm vụ', key: 'task_code', width: 16 },
-        { header: 'Nội dung chỉ đạo', key: 'content', width: 38 },
-        { header: 'Chủ thể giao', key: 'issuing_body', width: 22 },
-        { header: 'Văn bản chỉ đạo', key: 'source_doc', width: 18 },
-        { header: 'Ngày giao', key: 'assigned_date', width: 13 },
-        { header: 'Cơ quan chủ trì', key: 'lead_agency_name', width: 24 },
+        { header: 'Mã NV', key: 'task_code', width: 15 },
+        { header: 'Văn bản giao', key: 'source_doc', width: 20 },
+        { header: 'Nội dung tham mưu / Kế hoạch cần xây dựng', key: 'title', width: 42 },
+        { header: 'Sản phẩm yêu cầu', key: 'product', width: 26 },
+        { header: 'Cơ quan tham mưu', key: 'agency', width: 24 },
         { header: 'Cơ quan phối hợp', key: 'coord', width: 22 },
-        { header: 'Chuyên viên VP theo dõi', key: 'specialist', width: 22 },
         { header: 'Thời hạn', key: 'due_date', width: 13 },
-        { header: 'Sản phẩm yêu cầu', key: 'required_product', width: 26 },
-        { header: 'Tiến độ (%)', key: 'progress', width: 12 },
-        { header: 'Trạng thái nghiệp vụ', key: 'status', width: 22 },
-        { header: 'Tình trạng thời hạn', key: 'deadline_state', width: 18 },
-        { header: 'Báo cáo kết quả', key: 'reports', width: 22 },
-        { header: 'Tài liệu minh chứng', key: 'evidences', width: 18 },
-        { header: 'Ý kiến thẩm định', key: 'appraisal_opinion', width: 24 },
-        { header: 'Nội dung cần đôn đốc', key: 'followup_notes', width: 24 },
-        { header: 'Khó khăn, vướng mắc', key: 'difficulties', width: 24 },
-        { header: 'Đề xuất xử lý', key: 'proposed_solution', width: 24 },
+        { header: 'Trạng thái', key: 'status', width: 18 },
+        { header: 'Văn bản hoàn thành', key: 'result', width: 30 },
       ];
       ws.getRow(1).font = { bold: true };
-
       for (const t of tasks) {
-        const st = DIRECTIVE_STATUS_MAP[t.business_status]?.label || t.business_status;
-        const dl = getDirectiveDeadlineState(t).label;
+        const done = t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status);
+        const latestEv = (t.directive_evidences || [])[0];
         ws.addRow({
           task_code: t.task_code,
-          content: `${t.title}${t.content && t.content !== t.title ? '\n' + t.content : ''}`,
-          issuing_body: t.issuing_body,
-          source_doc: t.source_doc_number || t.source_document?.doc_code || '',
-          assigned_date: fmtDateVn(t.assigned_date),
-          lead_agency_name: t.lead_agency_name,
-          coord: (t.coordinating_agency_names || []).join(', '),
-          specialist: t.monitor_specialist?.full_name || 'Chưa phân công',
+          source_doc: t.source_doc_number || t.source_document?.doc_code || '—',
+          title: t.title,
+          product: t.required_product || '—',
+          agency: t.lead_agency_name,
+          coord: (t.coordinating_agency_names || []).join(', ') || '—',
           due_date: fmtDateVn(t.due_date),
-          required_product: t.required_product || '',
-          progress: t.progress ?? 0,
-          status: st,
-          deadline_state: dl,
-          reports: (t.directive_reports || []).length > 0 ? `${t.directive_reports.length} báo cáo` : 'Chưa có',
-          evidences: (t.directive_evidences || []).length > 0 ? `${t.directive_evidences.length} minh chứng` : 'Chưa có',
-          appraisal_opinion: t.appraisal_opinion || '',
-          followup_notes: t.followup_notes || '',
-          difficulties: t.difficulties || '',
-          proposed_solution: t.proposed_solution || '',
+          status: done ? 'Đã hoàn thành' : getDirectiveDeadlineState(t).label,
+          result: latestEv?.title || t.latest_result_summary || '—',
         });
       }
-
       const buf = await wb.xlsx.writeBuffer();
-      saveAs(new Blob([buf]), `So_Theo_Doi_Nhiem_Vu_Chi_Dao_${new Date().toISOString().slice(0, 10)}.xlsx`);
-      toast.success('Đã xuất Sổ theo dõi nhiệm vụ chỉ đạo ra Excel');
+      saveAs(new Blob([buf]), `Theo_Doi_Tham_Muu_BTV_${todayVn}.xlsx`);
+      toast.success('Đã xuất file Excel');
     } catch (err) {
       toast.error('Lỗi xuất Excel: ' + err.message);
     }
   };
 
   return (
-    <div className="space-y-4">
-      {/* Action & Search Toolbar */}
+    <div className="space-y-3.5">
+      {/* Thanh điều khiển 1 khối gọn: Lọc trạng thái + Tìm kiếm + Nút Đôn đốc */}
       <div className="bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-        <div className="flex flex-col md:flex-row gap-2.5 items-stretch md:items-center justify-between">
-          <div className="relative flex-1">
-            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              value={filters.keyword || ''}
-              onChange={(e) => onFiltersChange({ ...filters, keyword: e.target.value })}
-              placeholder="Tìm mã nhiệm vụ, nội dung chỉ đạo, số văn bản, cơ quan chủ trì..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[13px] focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
-            />
+        {/* Dòng 1: Lọc trạng thái có số đếm */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 overflow-x-auto">
+            {statusTabs.map((st) => {
+              const active = !urgeMode && (filters.quickFilter || '') === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => {
+                    setUrgeMode(false);
+                    onFiltersChange({ ...filters, quickFilter: st.id });
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-[13px] font-semibold whitespace-nowrap transition-all flex items-center gap-2 border ${
+                    active
+                      ? 'bg-[#b91c1c] text-white border-[#b91c1c] shadow-sm'
+                      : st.danger
+                      ? 'bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900 hover:bg-red-100'
+                      : st.warn
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900 hover:bg-amber-100'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{st.label}</span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[11.5px] font-bold tabular-nums ${
+                    active ? 'bg-white/25 text-white' : 'bg-white dark:bg-slate-900/70'
+                  }`}>
+                    {st.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Chuyển chế độ Gọn cho Lãnh đạo / Đầy đủ 19 cột */}
-            <div className="hidden lg:flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setViewMode('compact')}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition-all ${
-                  viewMode === 'compact'
-                    ? 'bg-white dark:bg-slate-700 text-[#b91c1c] dark:text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-                title="Xem gọn vừa màn hình, không cần cuộn ngang"
-              >
-                <LayoutList size={13} /> Xem gọn
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('full')}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition-all ${
-                  viewMode === 'full'
-                    ? 'bg-white dark:bg-slate-700 text-[#b91c1c] dark:text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-                title="Xem đầy đủ toàn bộ 19 cột sổ theo dõi"
-              >
-                <Columns3 size={13} /> Đầy đủ 19 cột
-              </button>
+          <button
+            type="button"
+            onClick={() => setUrgeMode((v) => !v)}
+            className={`px-4 py-2 rounded-xl text-[13px] font-semibold whitespace-nowrap flex items-center gap-1.5 transition-all border ${
+              urgeMode
+                ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                : 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+            }`}
+          >
+            <BellRing size={15} />
+            {urgeMode ? 'Quay lại bảng theo dõi' : `Đôn đốc theo cơ quan (${agencyUrgeGroups.length})`}
+          </button>
+        </div>
+
+        {/* Dòng 2: Tìm kiếm + Cơ quan + Xuất nhanh (chỉ hiện ở chế độ bảng) */}
+        {!urgeMode && (
+          <div className="flex flex-wrap items-center gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={filters.keyword || ''}
+                onChange={(e) => onFiltersChange({ ...filters, keyword: e.target.value })}
+                placeholder="Tìm tên kế hoạch, số văn bản, cơ quan..."
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[13.5px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+              />
             </div>
-            <button
-              onClick={() => setShowAdvFilters((v) => !v)}
-              className={`px-3.5 py-2.5 rounded-xl border text-[12px] font-bold flex items-center gap-1.5 ${
-                showAdvFilters
-                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-blue-600'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <Filter size={14} /> Bộ lọc
-            </button>
-            <button
-              onClick={exportExcel}
-              className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold flex items-center gap-1.5"
-            >
-              <Download size={14} /> Xuất sổ Excel
-            </button>
-            <button
-              onClick={onRefresh}
-              className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300"
-              title="Làm mới"
-            >
-              <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
-            </button>
-            {canCreate && (
-              <button
-                onClick={onCreateNew}
-                className="px-4 py-2.5 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-[12px] font-extrabold flex items-center gap-1.5 shadow-sm"
-              >
-                <Plus size={15} /> Thêm nhiệm vụ chỉ đạo
-              </button>
-            )}
-          </div>
-        </div>
 
-        {/* Quick Filter Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {QUICK_FILTERS.map((qf) => {
-            const active = (filters.quickFilter || '') === qf.id;
-            return (
-              <button
-                key={qf.id}
-                onClick={() => onFiltersChange({ ...filters, quickFilter: qf.id })}
-                className={`px-3 py-1.5 rounded-full text-[11px] font-extrabold whitespace-nowrap transition-all ${
-                  active
-                    ? 'bg-[#b91c1c] text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-                }`}
-              >
-                {qf.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Advanced Filters */}
-        {showAdvFilters && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <select
-              value={filters.issuingBody || ''}
-              onChange={(e) => onFiltersChange({ ...filters, issuingBody: e.target.value })}
-              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[12px]"
-            >
-              <option value="">Tất cả chủ thể giao</option>
-              {ISSUING_BODIES.map((b) => <option key={b} value={b}>{b}</option>)}
-            </select>
             <select
               value={filters.leadAgencyId || ''}
               onChange={(e) => onFiltersChange({ ...filters, leadAgencyId: e.target.value })}
-              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[12px]"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[13px] text-slate-700 dark:text-slate-200 max-w-[240px]"
             >
-              <option value="">Tất cả cơ quan chủ trì</option>
-              {agencies.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              <option value="">Tất cả cơ quan tham mưu</option>
+              {agencies.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}</option>
+              ))}
             </select>
-            <select
-              value={filters.monitorSpecialistId || ''}
-              onChange={(e) => onFiltersChange({ ...filters, monitorSpecialistId: e.target.value })}
-              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[12px]"
+
+            <button
+              type="button"
+              onClick={handleCopyBriefingZalo}
+              className="px-3.5 py-2.5 rounded-xl bg-sky-50 dark:bg-sky-900/30 hover:bg-sky-100 text-sky-700 dark:text-sky-300 text-[13px] font-semibold whitespace-nowrap flex items-center gap-1.5"
             >
-              <option value="">Tất cả chuyên viên theo dõi</option>
-              {specialists.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}
-            </select>
-            <select
-              value={filters.businessStatus || ''}
-              onChange={(e) => onFiltersChange({ ...filters, businessStatus: e.target.value })}
-              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[12px]"
+              <Send size={14} /> Chép Zalo
+            </button>
+
+            <button
+              type="button"
+              onClick={exportExcel}
+              className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-[13px] font-semibold whitespace-nowrap flex items-center gap-1.5"
             >
-              <option value="">Tất cả trạng thái nghiệp vụ</option>
-              {Object.entries(DIRECTIVE_STATUS_MAP).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
+              <Download size={14} /> Excel
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              title="Làm mới"
+              className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300"
+            >
+              <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
+            </button>
           </div>
         )}
       </div>
 
-      {/* Loading / Empty */}
-      {isLoading ? (
-        <div className="bg-white dark:bg-[#0f172a] p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-slate-400">
-          Đang tải sổ theo dõi nhiệm vụ chỉ đạo...
+      {/* Dự thảo Công văn đôn đốc AI (hiện gọn khi người dùng bấm AI soạn) */}
+      {draftText && (
+        <div className="bg-white dark:bg-[#0f172a] rounded-2xl border-2 border-indigo-300 dark:border-indigo-700 p-4 space-y-3 shadow-md">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-[14px] font-black text-indigo-800 dark:text-indigo-300">{draftTitle}</h4>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  exportUrgeDraftDocx({ task: draftTaskRef || {}, draftMarkdown: draftText });
+                  toast.success('Đã tải Công văn đôn đốc (.docx)');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold flex items-center gap-1"
+              >
+                <Download size={12} /> Tải Word (.docx)
+              </button>
+              <button
+                type="button"
+                onClick={() => { navigator.clipboard.writeText(draftText); toast.success('Đã sao chép nội dung'); }}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-bold flex items-center gap-1"
+              >
+                <Copy size={12} /> Sao chép
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftText('')}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+          <div className="prose prose-sm dark:prose-invert max-w-none bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-xl max-h-[380px] overflow-y-auto">
+            <ReactMarkdown>{draftText}</ReactMarkdown>
+          </div>
+        </div>
+      )}
+
+      {/* CHẾ ĐỘ ĐÔN ĐỐC GOM THEO TỪNG CƠ QUAN */}
+      {urgeMode ? (
+        <div className="space-y-3">
+          {agencyUrgeGroups.length === 0 ? (
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-10 text-center text-emerald-700 dark:text-emerald-300 font-bold text-[13px]">
+              Tất cả cơ quan, đơn vị đều đã hoàn thành nhiệm vụ được giao!
+            </div>
+          ) : (
+            agencyUrgeGroups.map((group) => {
+              const key = `agency:${group.agencyName}`;
+              return (
+                <div
+                  key={group.agencyName}
+                  className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden"
+                >
+                  <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Building2 size={15} className="text-[#b91c1c]" />
+                      <span className="text-[13.5px] font-black text-slate-800 dark:text-white">{group.agencyName}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-[10.5px] font-bold">
+                        {group.tasks.length} việc chưa xong
+                      </span>
+                      {group.overdueCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10.5px] font-black">
+                          {group.overdueCount} quá hạn
+                        </span>
+                      )}
+                      {group.dueSoonCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10.5px] font-black">
+                          {group.dueSoonCount} sắp hạn
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyAgencyZalo(group)}
+                        className="px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-900/30 hover:bg-sky-100 text-sky-700 dark:text-sky-300 text-[11.5px] font-bold flex items-center gap-1"
+                      >
+                        <Send size={12} /> Chép nhắc Zalo
+                      </button>
+                      <button
+                        type="button"
+                        disabled={draftingKey === key}
+                        onClick={() => handleDraftAgencyUrge(group)}
+                        className="px-3 py-1.5 rounded-lg bg-[#b91c1c] hover:bg-[#991b1b] text-white text-[11.5px] font-bold flex items-center gap-1"
+                      >
+                        {draftingKey === key ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                        Soạn Công văn đôn đốc
+                      </button>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {group.tasks.map((t) => {
+                      const isOd = Boolean(t.due_date && t.due_date < todayVn);
+                      return (
+                        <div
+                          key={t.id}
+                          onClick={() => onOpenDetail(t.id)}
+                          className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px] hover:bg-slate-50/70 dark:hover:bg-slate-800/40 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-800 dark:text-white">
+                              <span className="text-[#b91c1c] dark:text-red-400 mr-1.5">{t.source_doc_number || t.task_code}</span>
+                              {t.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              Hạn: <strong className={isOd ? 'text-red-600' : ''}>{fmtDateVn(t.due_date)}</strong>
+                              {t.required_product ? ` • Sản phẩm: ${t.required_product}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              exportUrgeDraftDocx({ task: t, draftMarkdown: '' });
+                              toast.success('Đã tải Công văn đôn đốc (.docx)');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                          >
+                            <Download size={11} /> Công văn (.docx)
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : isLoading ? (
+        <div className="bg-white dark:bg-[#0f172a] p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-slate-400 text-[13px]">
+          Đang tải danh sách theo dõi...
         </div>
       ) : tasks.length === 0 ? (
-        <div className="bg-white dark:bg-[#0f172a] p-12 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+        <div className="bg-white dark:bg-[#0f172a] p-10 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1.5">
           <p className="text-[14px] font-extrabold text-slate-700 dark:text-slate-200">
-            Chưa có nhiệm vụ chỉ đạo nào phù hợp bộ lọc
+            Không có nhiệm vụ nào phù hợp bộ lọc
           </p>
           <p className="text-[12px] text-slate-500">
-            Bạn có thể tải văn bản chỉ đạo tại tab “Nguồn văn bản đầu vào” để AI bóc tách tự động, hoặc bấm “Thêm nhiệm vụ chỉ đạo” để nhập thủ công.
+            Bỏ văn bản vào thư mục Google Drive rồi bấm <strong>Đồng bộ Drive</strong> ở góc trên, hoặc bấm <strong>+ Thêm nhiệm vụ</strong>.
           </p>
         </div>
       ) : (
         <>
-          {/* DESKTOP VIEW: GỌN CHO LÃNH ĐẠO (KHÔNG CUỘN NGANG) */}
-          {viewMode === 'compact' && (
-            <div className="hidden lg:block bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-              <table className="w-full text-left border-collapse text-[12px]">
-                <thead>
-                  <tr className="bg-slate-100/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-black uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
-                    <th className="p-3.5 w-[135px]">Mã &amp; Văn bản</th>
-                    <th className="p-3.5">Nội dung chỉ đạo &amp; Sản phẩm</th>
-                    <th className="p-3.5 w-[185px]">Cơ quan chủ trì</th>
-                    <th className="p-3.5 w-[150px]">Chuyên viên theo dõi</th>
-                    <th className="p-3.5 w-[140px]">Thời hạn</th>
-                    <th className="p-3.5 w-[170px]">Tiến độ &amp; Trạng thái</th>
-                    <th className="p-3.5 text-right w-[125px]">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {tasks.map((t) => {
-                    const st = DIRECTIVE_STATUS_MAP[t.business_status] || DIRECTIVE_STATUS_MAP.assigned;
-                    const dl = getDirectiveDeadlineState(t);
-                    const repCount = (t.directive_reports || []).length;
-                    const evCount = (t.directive_evidences || []).length;
-                    const linkCount = (t.directive_task_internal_links || []).length;
-
-                    return (
-                      <tr
-                        key={t.id}
-                        onClick={() => onOpenDetail(t.id)}
-                        className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 cursor-pointer transition-colors align-top"
-                      >
-                        <td className="p-3.5">
-                          <div className="font-black text-[#b91c1c] dark:text-red-400 flex items-center gap-1">
-                            {t.tracking_closed && <Lock size={12} className="text-emerald-600 shrink-0" />}
-                            <span>{t.task_code}</span>
-                          </div>
-                          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mt-0.5 truncate">
-                            {t.source_doc_number || t.source_document?.doc_code || '—'}
-                          </p>
-                          <p className="text-[10px] text-slate-400">{t.issuing_body}</p>
-                        </td>
-                        <td className="p-3.5">
-                          <p className="font-extrabold text-slate-800 dark:text-white leading-snug line-clamp-2">
-                            {t.title}
-                          </p>
-                          {t.required_product && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-1">
-                              Sản phẩm: {t.required_product}
-                            </p>
-                          )}
-                          {t.difficulties && (
-                            <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 line-clamp-1 flex items-center gap-1 font-semibold">
-                              <AlertTriangle size={12} className="shrink-0" /> Khó khăn: {t.difficulties}
-                            </p>
-                          )}
-                        </td>
-                        <td className="p-3.5">
-                          <p className="font-bold text-slate-800 dark:text-white leading-snug">{t.lead_agency_name}</p>
-                          {t.coordinating_agency_names?.length > 0 && (
-                            <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">
-                              PH: {t.coordinating_agency_names.join(', ')}
-                            </p>
-                          )}
-                        </td>
-                        <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
-                          {t.monitor_specialist ? (
-                            <div>
-                              <p className="font-bold text-blue-700 dark:text-blue-400">{t.monitor_specialist.full_name}</p>
-                              {linkCount > 0 && (
-                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[10px] font-bold">
-                                  Đã gắn {linkCount} NV nội bộ
-                                </span>
-                              )}
-                            </div>
-                          ) : canAssign && !t.tracking_closed ? (
-                            <button
-                              onClick={() => onAssignSpecialist(t)}
-                              className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-blue-600 border border-amber-300 hover:border-blue-600 text-amber-800 hover:text-white text-[11px] font-extrabold flex items-center gap-1 transition-colors"
-                            >
-                              <UserCheck size={12} /> + Giao chuyên viên
-                            </button>
-                          ) : (
-                            <span className="text-[11px] italic text-amber-600">Chưa phân công</span>
-                          )}
-                        </td>
-                        <td className="p-3.5">
-                          <p className="font-bold text-slate-800 dark:text-slate-200">{fmtDateVn(t.due_date)}</p>
-                          <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] ${dl.color}`}>
-                            {dl.label}
-                          </span>
-                        </td>
-                        <td className="p-3.5 space-y-1.5">
-                          <span className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${st.color}`}>
-                            {st.label}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <div className="flex-1 h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                              <div className="h-full bg-blue-600 rounded-full" style={{ width: `${t.progress || 0}%` }} />
-                            </div>
-                            <span className="font-black text-[10px] text-slate-600 dark:text-slate-300">{t.progress || 0}%</span>
-                          </div>
-                          <div className="flex items-center gap-2 text-[10px] text-slate-500">
-                            <span className="flex items-center gap-0.5"><FileText size={11} className="text-indigo-500" /> {repCount} BC</span>
-                            <span className="flex items-center gap-0.5"><Paperclip size={11} className="text-emerald-500" /> {evCount} MC</span>
-                          </div>
-                        </td>
-                        <td className="p-3.5 text-right" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end gap-1">
-                            <button
-                              onClick={() => onOpenDetail(t.id)}
-                              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-100 text-blue-600"
-                              title="Mở hồ sơ chi tiết"
-                            >
-                              <Eye size={14} />
-                            </button>
-                            {canAssign && !t.tracking_closed && (
-                              <button
-                                onClick={() => onAssignSpecialist(t)}
-                                className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300"
-                                title="Giao chuyên viên theo dõi"
-                              >
-                                <UserCheck size={14} />
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                disabled={deletingTaskId === t.id}
-                                onClick={() => onDeleteTask?.(t)}
-                                className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white transition-colors disabled:opacity-50"
-                                title="Xóa nhiệm vụ chỉ đạo"
-                              >
-                                {deletingTaskId === t.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* DESKTOP ELECTRONIC LEDGER TABLE (đầy đủ 19 trường theo Mục 7) */}
-          {viewMode === 'full' && (
+          {/* BẢNG THEO DÕI TINH GỌN 6 CỘT — CỠ CHỮ DỄ ĐỌC, THOÁNG MẮT */}
           <div className="hidden lg:block bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[1700px] text-[12px]">
-                <thead>
-                  <tr className="bg-slate-100/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-black uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
-                    <th className="p-3 sticky left-0 bg-slate-100 dark:bg-slate-800 z-10 w-[130px]">Mã NV</th>
-                    <th className="p-3 w-[260px]">Nội dung chỉ đạo</th>
-                    <th className="p-3 w-[150px]">Chủ thể giao</th>
-                    <th className="p-3 w-[140px]">Văn bản / Ngày giao</th>
-                    <th className="p-3 w-[190px]">Cơ quan chủ trì & Phối hợp</th>
-                    <th className="p-3 w-[150px]">Chuyên viên VP theo dõi</th>
-                    <th className="p-3 w-[145px]">Thời hạn & Tình trạng</th>
-                    <th className="p-3 w-[180px]">Sản phẩm yêu cầu</th>
-                    <th className="p-3 w-[95px]">Tiến độ</th>
-                    <th className="p-3 w-[155px]">Trạng thái nghiệp vụ</th>
-                    <th className="p-3 w-[130px]">Báo cáo & Minh chứng</th>
-                    <th className="p-3 w-[170px]">Thẩm định / Đôn đốc</th>
-                    <th className="p-3 w-[180px]">Khó khăn / Đề xuất</th>
-                    <th className="p-3 text-right sticky right-0 bg-slate-100 dark:bg-slate-800 z-10 w-[135px]">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {tasks.map((t) => {
-                    const st = DIRECTIVE_STATUS_MAP[t.business_status] || DIRECTIVE_STATUS_MAP.assigned;
-                    const dl = getDirectiveDeadlineState(t);
-                    const repCount = (t.directive_reports || []).length;
-                    const evCount = (t.directive_evidences || []).length;
-                    const linkCount = (t.directive_task_internal_links || []).length;
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[11.5px] font-semibold uppercase tracking-wide border-b border-slate-200 dark:border-slate-700">
+                  <th className="py-3.5 px-4 w-[140px]">Văn bản giao</th>
+                  <th className="py-3.5 px-4">Nội dung tham mưu &amp; Sản phẩm</th>
+                  <th className="py-3.5 px-4 w-[215px]">Cơ quan tham mưu</th>
+                  <th className="py-3.5 px-4 w-[132px]">Thời hạn</th>
+                  <th className="py-3.5 px-4 w-[165px]">Trạng thái</th>
+                  <th className="py-3.5 px-4 text-right w-[160px]">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {tasks.map((t) => {
+                  const isDone = t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status);
+                  const dl = getDirectiveDeadlineState(t);
+                  const st = DIRECTIVE_STATUS_MAP[t.business_status] || DIRECTIVE_STATUS_MAP.assigned;
+                  const latestEv = (t.directive_evidences || []).find((e) => e.storage_url) || (t.directive_evidences || [])[0];
 
-                    return (
-                      <tr
-                        key={t.id}
-                        onClick={() => onOpenDetail(t.id)}
-                        className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 cursor-pointer transition-colors align-top"
-                      >
-                        <td className="p-3 sticky left-0 bg-white dark:bg-[#0f172a] font-black text-[#b91c1c] dark:text-red-400">
-                          <div className="flex items-center gap-1">
-                            {t.tracking_closed && <Lock size={12} className="text-emerald-600 shrink-0" />}
-                            <span>{t.task_code}</span>
-                          </div>
-                          {t.needs_reopen_review && (
-                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
-                              Cần xem mở lại
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <p className="font-bold text-slate-800 dark:text-white line-clamp-2">{t.title}</p>
-                          {t.content && t.content !== t.title && (
-                            <p className="text-[11px] text-slate-500 line-clamp-2 mt-0.5">{t.content}</p>
-                          )}
-                        </td>
-                        <td className="p-3 font-semibold text-slate-700 dark:text-slate-300">{t.issuing_body}</td>
-                        <td className="p-3">
-                          <p className="font-bold text-slate-700 dark:text-slate-200">
-                            {t.source_doc_number || t.source_document?.doc_code || '—'}
+                  return (
+                    <tr
+                      key={t.id}
+                      onClick={() => onOpenDetail(t.id)}
+                      className={`hover:bg-blue-50/35 dark:hover:bg-slate-800/40 cursor-pointer transition-colors align-top ${
+                        isDone ? 'bg-emerald-50/20 dark:bg-emerald-950/10' : ''
+                      }`}
+                    >
+                      <td className="py-4 px-4">
+                        <p className="text-[13px] font-semibold text-[#b91c1c] dark:text-red-400 leading-snug">
+                          {t.source_doc_number || t.source_document?.doc_code || t.task_code}
+                        </p>
+                        <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                          {t.source_doc_date ? fmtDateVn(t.source_doc_date) : t.task_code}
+                        </p>
+                        {t.source_document?.storage_url && (
+                          <a
+                            href={t.source_document.storage_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-blue-600 dark:text-blue-400 hover:underline mt-1.5 whitespace-nowrap"
+                          >
+                            Xem VB gốc <ExternalLink size={11} />
+                          </a>
+                        )}
+                      </td>
+
+                      <td className="py-4 px-4">
+                        <p className="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 leading-relaxed line-clamp-3">
+                          {t.title}
+                        </p>
+                        {t.required_product && (
+                          <p className="text-[12.5px] text-slate-600 dark:text-slate-400 mt-1.5 leading-snug">
+                            <span className="text-slate-400 dark:text-slate-500">Sản phẩm:</span>{' '}
+                            <span className="font-medium text-slate-700 dark:text-slate-300">{t.required_product}</span>
                           </p>
-                          <p className="text-[11px] text-slate-400">Giao: {fmtDateVn(t.assigned_date)}</p>
-                        </td>
-                        <td className="p-3">
-                          <p className="font-bold text-slate-800 dark:text-white">{t.lead_agency_name}</p>
-                          {t.coordinating_agency_names?.length > 0 && (
-                            <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">
-                              PH: {t.coordinating_agency_names.join(', ')}
-                            </p>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <p className={`font-bold ${t.monitor_specialist ? 'text-blue-700 dark:text-blue-400' : 'text-amber-600 italic'}`}>
-                            {t.monitor_specialist?.full_name || 'Chưa phân công'}
+                        )}
+                        {taskNeedsClarification(t) && (
+                          <span className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200/80 text-[11.5px] font-medium">
+                            <AlertTriangle size={12} /> Thiếu cơ quan / thời hạn
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-4 px-4">
+                        <p className="text-[13.5px] font-medium text-slate-800 dark:text-slate-200 leading-snug">
+                          {t.lead_agency_name}
+                        </p>
+                        {t.coordinating_agency_names?.length > 0 && (
+                          <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1 leading-snug line-clamp-2">
+                            PH: {t.coordinating_agency_names.join(', ')}
                           </p>
-                          {linkCount > 0 && (
-                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[10px] font-bold">
-                              {linkCount} NV nội bộ liên kết
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <p className="font-bold text-slate-800 dark:text-slate-200">{fmtDateVn(t.due_date)}</p>
-                          <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] ${dl.color}`}>
+                        )}
+                      </td>
+
+                      <td className="py-4 px-4">
+                        <p className="text-[13.5px] font-semibold text-slate-800 dark:text-slate-100 tabular-nums whitespace-nowrap">
+                          {fmtDateVn(t.due_date)}
+                        </p>
+                        {!isDone && (
+                          <span className={`inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-[11.5px] font-semibold whitespace-nowrap ${dl.color}`}>
                             {dl.label}
                           </span>
-                        </td>
-                        <td className="p-3 text-slate-600 dark:text-slate-300">
-                          <p className="line-clamp-3">{t.required_product || '—'}</p>
-                        </td>
-                        <td className="p-3">
-                          <div className="flex items-center gap-1.5">
-                            <div className="flex-1 h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                              <div className="h-full bg-blue-600 rounded-full" style={{ width: `${t.progress || 0}%` }} />
-                            </div>
-                            <span className="font-black text-[11px]">{t.progress || 0}%</span>
-                          </div>
-                        </td>
-                        <td className="p-3">
-                          <span className={`inline-block px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${st.color}`}>
-                            {st.label}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          <div className="flex flex-col gap-1 text-[11px]">
-                            <span className="flex items-center gap-1 text-slate-700 dark:text-slate-300">
-                              <FileText size={12} className="text-indigo-500" /> {repCount} báo cáo
-                            </span>
-                            <span className="flex items-center gap-1 text-slate-700 dark:text-slate-300">
-                              <Paperclip size={12} className="text-emerald-500" /> {evCount} minh chứng
-                            </span>
-                          </div>
-                        </td>
-                        <td className="p-3 text-[11px] text-slate-600 dark:text-slate-400">
-                          {t.appraisal_opinion && <p className="line-clamp-2"><strong>TĐ:</strong> {t.appraisal_opinion}</p>}
-                          {t.followup_notes && <p className="line-clamp-2 mt-0.5 text-amber-700 dark:text-amber-400"><strong>ĐĐ:</strong> {t.followup_notes}</p>}
-                          {!t.appraisal_opinion && !t.followup_notes && '—'}
-                        </td>
-                        <td className="p-3 text-[11px] text-slate-600 dark:text-slate-400">
-                          {t.difficulties && (
-                            <p className="line-clamp-2 text-red-600 dark:text-red-400 flex items-start gap-1">
-                              <AlertTriangle size={12} className="shrink-0 mt-0.5" /> {t.difficulties}
-                            </p>
-                          )}
-                          {t.proposed_solution && <p className="line-clamp-2 mt-0.5"><strong>ĐX:</strong> {t.proposed_solution}</p>}
-                          {!t.difficulties && !t.proposed_solution && '—'}
-                        </td>
-                        <td
-                          className="p-3 text-right sticky right-0 bg-white dark:bg-[#0f172a]"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex items-center justify-end gap-1">
-                            <button
-                              onClick={() => onOpenDetail(t.id)}
-                              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-100 text-blue-600"
-                              title="Mở hồ sơ chi tiết"
-                            >
-                              <Eye size={14} />
-                            </button>
-                            {canAssign && !t.tracking_closed && (
-                              <button
-                                onClick={() => onAssignSpecialist(t)}
-                                className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300"
-                                title="Giao chuyên viên theo dõi"
-                              >
-                                <UserCheck size={14} />
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                disabled={deletingTaskId === t.id}
-                                onClick={() => onDeleteTask?.(t)}
-                                className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white transition-colors disabled:opacity-50"
-                                title="Xóa nhiệm vụ chỉ đạo"
-                              >
-                                {deletingTaskId === t.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-          )}
+                        )}
+                      </td>
 
-          {/* MOBILE / TABLET CARD LIST (Mục 15: ưu tiên nội dung, thời hạn, trạng thái, thao tác nhanh) */}
-          <div className="lg:hidden space-y-3">
+                      <td className="py-4 px-4" onClick={(e) => e.stopPropagation()}>
+                        {isDone ? (
+                          <div className="space-y-1.5">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 text-[12px] font-semibold whitespace-nowrap">
+                              <CheckCircle2 size={13} /> Hoàn thành
+                            </span>
+                            {latestEv && (
+                              latestEv.storage_url ? (
+                                <a
+                                  href={latestEv.storage_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="flex items-center gap-1 text-[12px] font-medium text-blue-600 dark:text-blue-400 hover:underline line-clamp-1"
+                                  title={latestEv.title || latestEv.file_name}
+                                >
+                                  <FileText size={12} className="shrink-0" />
+                                  <span className="truncate">{latestEv.title || latestEv.file_name}</span>
+                                </a>
+                              ) : (
+                                <p className="text-[12px] text-slate-500 truncate">{latestEv.title || latestEv.file_name}</p>
+                              )
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <span className={`inline-block px-2.5 py-1 rounded-lg border text-[12px] font-medium whitespace-nowrap ${st.color}`}>
+                              {st.label}
+                            </span>
+                            {Number(t.progress || 0) > 0 && (
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden max-w-[90px]">
+                                  <div className="h-full bg-blue-600 rounded-full" style={{ width: `${t.progress}%` }} />
+                                </div>
+                                <span className="text-[11.5px] font-medium text-slate-500 tabular-nums">{t.progress}%</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-4 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          {!isDone && (
+                            <button
+                              type="button"
+                              title="Tải Công văn đôn đốc mẫu Word (.docx)"
+                              onClick={() => {
+                                exportUrgeDraftDocx({ task: t, draftMarkdown: '' });
+                                toast.success(`Đã tải Công văn đôn đốc ${t.lead_agency_name}`);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-600 text-amber-800 dark:text-amber-300 hover:text-white border border-amber-200/80 dark:border-amber-800 text-[12.5px] font-semibold whitespace-nowrap transition-colors"
+                            >
+                              Đôn đốc
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenDetail(t.id)}
+                            title="Xem chi tiết / cập nhật"
+                            className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-blue-600"
+                          >
+                            <Eye size={16} />
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              disabled={deletingTaskId === t.id}
+                              onClick={() => onDeleteTask?.(t)}
+                              title="Xóa nhiệm vụ"
+                              className="p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30 text-slate-400 hover:text-red-600 disabled:opacity-50"
+                            >
+                              {deletingTaskId === t.id ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* THẺ GỌN TRÊN ĐIỆN THOẠI / TABLET */}
+          <div className="lg:hidden space-y-2.5">
             {tasks.map((t) => {
-              const st = DIRECTIVE_STATUS_MAP[t.business_status] || DIRECTIVE_STATUS_MAP.assigned;
+              const isDone = t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status);
               const dl = getDirectiveDeadlineState(t);
+              const latestEv = (t.directive_evidences || []).find((e) => e.storage_url) || (t.directive_evidences || [])[0];
               return (
                 <div
                   key={t.id}
                   onClick={() => onOpenDetail(t.id)}
-                  className="bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5 active:scale-[0.99] transition-transform"
+                  className="bg-white dark:bg-[#0f172a] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-black text-[#b91c1c] dark:text-red-400 flex items-center gap-1">
-                      {t.tracking_closed && <Lock size={11} className="text-emerald-600" />}
-                      {t.task_code} • {t.issuing_body}
+                    <span className="text-[11px] font-black text-[#b91c1c] dark:text-red-400">
+                      {t.source_doc_number || t.task_code}
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] ${dl.color}`}>{dl.label}</span>
+                    {isDone ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                        <CheckCircle2 size={11} /> Hoàn thành
+                      </span>
+                    ) : (
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] ${dl.color}`}>{dl.label}</span>
+                    )}
                   </div>
-
-                  <h4 className="text-[14px] font-extrabold text-slate-800 dark:text-white leading-snug">
-                    {t.title}
-                  </h4>
-
-                  <div className="text-[12px] text-slate-600 dark:text-slate-300 space-y-1">
-                    <p>Cơ quan chủ trì: <strong>{t.lead_agency_name}</strong></p>
-                    <p>Hạn: <strong>{fmtDateVn(t.due_date)}</strong> • CV theo dõi: <strong>{t.monitor_specialist?.full_name || 'Chưa giao'}</strong></p>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <span className={`px-2.5 py-0.5 rounded-lg text-[10px] font-extrabold border ${st.color}`}>
-                      {st.label} ({t.progress || 0}%)
-                    </span>
-                    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                      {canAssign && !t.tracking_closed && (
-                        <button
-                          onClick={() => onAssignSpecialist(t)}
-                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1"
-                        >
-                          <UserCheck size={12} /> Giao CV
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          disabled={deletingTaskId === t.id}
-                          onClick={() => onDeleteTask?.(t)}
-                          className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-900/25 text-red-600 dark:text-red-400 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
-                        >
-                          {deletingTaskId === t.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />} Xóa
-                        </button>
-                      )}
+                  <p className="text-[13.5px] font-extrabold text-slate-800 dark:text-white leading-snug">{t.title}</p>
+                  <p className="text-[11.5px] text-slate-600 dark:text-slate-300">
+                    <strong>{t.lead_agency_name}</strong> • Hạn: <strong>{fmtDateVn(t.due_date)}</strong>
+                  </p>
+                  {isDone && latestEv?.storage_url && (
+                    <a
+                      href={latestEv.storage_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:underline"
+                    >
+                      <FileText size={11} /> {latestEv.title || latestEv.file_name}
+                    </a>
+                  )}
+                  <div className="flex items-center justify-end gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800" onClick={(e) => e.stopPropagation()}>
+                    {!isDone && (
                       <button
-                        onClick={() => onOpenDetail(t.id)}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold"
+                        type="button"
+                        onClick={() => {
+                          exportUrgeDraftDocx({ task: t, draftMarkdown: '' });
+                          toast.success(`Đã tải Công văn đôn đốc ${t.lead_agency_name}`);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 text-[11px] font-bold"
                       >
-                        Hồ sơ →
+                        Đôn đốc (.docx)
                       </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(t.id)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold"
+                    >
+                      Chi tiết
+                    </button>
                   </div>
                 </div>
               );

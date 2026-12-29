@@ -6,7 +6,9 @@ import { compareDirectiveReport, draftUrgeDocument } from '../server/directives/
 import { runSharedAiAssistant } from '../server/directives/sharedAssistant.js';
 import { generateExecutiveReport } from '../server/directives/executiveReports.js';
 import { syncGoogleDriveSourceFolder } from '../server/directives/gdriveSync.js';
+import { runDriveAutoPipeline, autoApplyDocumentProposals } from '../server/directives/autoPipeline.js';
 import { runDirectiveMonitor } from '../server/directives/cronMonitor.js';
+import { getGeminiModelList } from '../server/directives/geminiClient.js';
 
 /* global process */
 
@@ -67,7 +69,23 @@ export default async function handler(req, res) {
           return res.status(403).json({ error: 'Tài khoản chỉ xem không có quyền chạy phân tích văn bản đầu vào.' });
         }
         const data = await analyzeDirectiveDocument({ auth, payload });
-        return res.status(200).json({ success: true, ...data });
+        let autoApplied = null;
+        if (payload?.autoApply !== false && data?.documentId && Array.isArray(data?.proposals) && data.proposals.length > 0 && !data.blocked && !data.isDuplicate) {
+          const { data: driveRow } = await auth.db
+            .from('directive_system_settings')
+            .select('value')
+            .eq('key', 'gdrive_source')
+            .maybeSingle();
+          const autoCompleteOnOutput = driveRow?.value?.auto_complete_on_output !== false;
+          autoApplied = await autoApplyDocumentProposals({
+            db: auth.db,
+            documentId: data.documentId,
+            proposals: data.proposals,
+            autoCompleteOnOutput,
+            actorProfile: auth.profile,
+          });
+        }
+        return res.status(200).json({ success: true, ...data, autoApplied });
       }
 
       if (requestedAction === 'directive_compare_report') {
@@ -100,7 +118,9 @@ export default async function handler(req, res) {
         if (!auth.canManageDirectives) {
           return res.status(403).json({ error: 'Chỉ Lãnh đạo Văn phòng/quản trị phân hệ mới được đồng bộ Google Drive.' });
         }
-        const data = await syncGoogleDriveSourceFolder({ auth, payload });
+        const data = payload?.syncOnly
+          ? await syncGoogleDriveSourceFolder({ auth, payload })
+          : await runDriveAutoPipeline({ auth, payload: { ...payload, maxAutoAnalyze: payload?.maxAutoAnalyze || 5 } });
         return res.status(200).json({ success: true, ...data });
       }
 
@@ -152,15 +172,8 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Kích thước tệp đính kèm vượt mức cho phép.' });
   }
 
-  // Danh sách các mô hình chuẩn hóa, ổn định và có hạn mức tốt
-  const baseModels = modelPriority === 'smart'
-    ? ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
-    : ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"];
-
-  // Nếu người dùng/client chỉ định preferredModel hợp lệ thì đưa lên đầu
-  const candidateModels = preferredModel && baseModels.includes(preferredModel)
-    ? [preferredModel, ...baseModels.filter(m => m !== preferredModel)]
-    : baseModels;
+  // Danh sách mô hình chuẩn hóa tập trung (ưu tiên mô hình miễn phí thông minh nhất)
+  const candidateModels = getGeminiModelList(modelPriority, preferredModel);
 
   let filePart = null;
   if (fileData) {

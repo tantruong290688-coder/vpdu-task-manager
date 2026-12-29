@@ -11,13 +11,13 @@ export const ISSUING_BODIES = [
 ];
 
 export const DOCUMENT_CATEGORIES = [
-  { value: 'nghi_quyet_ket_luan', label: 'Nghị quyết, kết luận, thông báo kết luận' },
-  { value: 'chi_dao_dang_uy', label: 'Văn bản chỉ đạo của Đảng ủy' },
+  { value: 'nghi_quyet_ket_luan', label: 'Nghị quyết, chỉ thị, kết luận (TW, Tỉnh, Đảng ủy xã)' },
+  { value: 'chi_dao_dang_uy', label: 'Văn bản giao nhiệm vụ của Đảng ủy' },
   { value: 'chi_dao_btv', label: 'Văn bản chỉ đạo của Ban Thường vụ Đảng ủy' },
   { value: 'chi_dao_ttdu', label: 'Văn bản chỉ đạo của Thường trực Đảng ủy' },
   { value: 'chuong_trinh_ke_hoach', label: 'Chương trình, kế hoạch công tác' },
   { value: 'don_doc_dieu_chinh_gia_han', label: 'Văn bản đôn đốc, điều chỉnh, gia hạn' },
-  { value: 'bao_cao_ket_qua_minh_chung', label: 'Báo cáo, kết quả và minh chứng của cơ quan, đơn vị' },
+  { value: 'bao_cao_ket_qua_minh_chung', label: 'Sản phẩm đầu ra, báo cáo kết quả & minh chứng' },
 ];
 
 export const DOC_CLASSIFICATION_MAP = {
@@ -92,6 +92,18 @@ export function getTodayVnStr() {
     day: '2-digit',
   });
   return fmt.format(new Date());
+}
+
+/**
+ * Kiểm tra nhiệm vụ có bị thiếu cơ quan chủ trì hoặc chưa rõ thời hạn để Văn phòng tham mưu (Bước 2)
+ */
+export function taskNeedsClarification(task) {
+  if (!task || task.tracking_closed) return false;
+  if (['completed_verified', 'closed', 'cancelled', 'replaced'].includes(task.business_status)) return false;
+  const missingLead =
+    !String(task.lead_agency_name || '').trim() || /chưa xác định/i.test(String(task.lead_agency_name || ''));
+  const missingDue = !task.due_date;
+  return missingLead || missingDue;
 }
 
 export function getDirectiveDeadlineState(task) {

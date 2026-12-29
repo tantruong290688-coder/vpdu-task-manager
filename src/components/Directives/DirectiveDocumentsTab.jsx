@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   Upload, Sparkles, ShieldAlert, CheckCircle2, XCircle, FileText,
   Cloud, Loader2, RefreshCw, AlertTriangle, ExternalLink, Trash2,
-  Edit3, FolderOpen, Settings, ChevronDown, ChevronUp, CheckCheck,
+  Edit3, FolderOpen, Settings, ChevronDown, ChevronUp, CheckCheck, RotateCcw,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
+import { useResizableColumns } from '../../hooks/useResizableColumns';
 import { canManageDirectives } from '../../lib/permissions';
 import {
   DOC_CLASSIFICATION_MAP,
@@ -24,6 +25,36 @@ import {
   syncGdriveDocuments,
 } from '../../services/directiveService';
 
+const DOC_DEFAULT_WIDTHS = {
+  stt: 54,
+  code: 120,
+  type: 160,
+  title: 380,
+  source: 135,
+  tasks: 135,
+  file: 185,
+};
+
+const DOC_MIN_WIDTHS = {
+  stt: 44,
+  code: 85,
+  type: 110,
+  title: 180,
+  source: 95,
+  tasks: 95,
+  file: 120,
+};
+
+const DOC_COLUMNS = [
+  { key: 'stt', label: 'STT', align: 'center' },
+  { key: 'code', label: 'Số hiệu', align: 'center' },
+  { key: 'type', label: 'Loại văn bản', align: 'center' },
+  { key: 'title', label: 'Trích yếu nội dung văn bản', align: 'left' },
+  { key: 'source', label: 'Nguồn & Ngày', align: 'center' },
+  { key: 'tasks', label: 'Nhiệm vụ gắn', align: 'center' },
+  { key: 'file', label: 'File văn bản & Thao tác', align: 'center' },
+];
+
 export default function DirectiveDocumentsTab({
   documents = [],
   proposals = [],
@@ -36,6 +67,16 @@ export default function DirectiveDocumentsTab({
   const { profile } = useAuth();
   const canUpload = profile?.role !== 'viewer';
   const canSyncDrive = canManageDirectives(profile);
+
+  const {
+    widths: docColWidths,
+    totalWidth: docTableMinWidth,
+    resizingCol: docResizingCol,
+    isCustomized: isDocColCustomized,
+    startResize: startDocResize,
+    resetColumn: resetDocCol,
+    resetAll: resetAllDocCols,
+  } = useResizableColumns('vpdu_directive_docs_col_widths_v1', DOC_DEFAULT_WIDTHS, DOC_MIN_WIDTHS);
 
   const [files, setFiles] = useState([]);
   const [securityLevel, setSecurityLevel] = useState('noi_bo');
@@ -530,116 +571,223 @@ export default function DirectiveDocumentsTab({
         </div>
       )}
 
-      {/* Danh sách văn bản trong thư mục */}
-      <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <h3 className="text-[14.5px] font-bold text-slate-800 dark:text-white flex items-center gap-2">
-            <FileText size={16} className="text-blue-600" /> Văn bản đã đồng bộ ({documents.length})
-          </h3>
-          <button
-            type="button"
-            onClick={onChanged}
-            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
-          >
-            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
-          </button>
+      {/* Danh sách văn bản trong thư mục — DẠNG BẢNG Ô LƯỚI KÉO GIÃN CỘT */}
+      <div className="bg-white dark:bg-[#0f172a] rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
+          <div>
+            <h3 className="text-[14.5px] font-bold text-slate-800 dark:text-white flex items-center gap-2">
+              <FileText size={16} className="text-blue-600" /> Danh sách văn bản đã đồng bộ ({documents.length})
+            </h3>
+            <p className="text-[11.5px] text-slate-500 mt-0.5 hidden lg:block">
+              Kéo đường kẻ trên thanh tiêu đề để giãn rộng/thu hẹp từng cột theo nhu cầu
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {isDocColCustomized && (
+              <button
+                type="button"
+                onClick={resetAllDocCols}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 text-[11.5px] font-medium"
+              >
+                <RotateCcw size={12} /> Đặt lại cột
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onChanged}
+              className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+              title="Làm mới"
+            >
+              <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+            </button>
+          </div>
         </div>
 
         {documents.length === 0 ? (
-          <div className="p-8 text-center text-slate-400 text-[12.5px]">Chưa có văn bản nào.</div>
+          <div className="p-8 text-center text-slate-400 text-[13px]">Chưa có văn bản nào.</div>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {documents.map((doc) => {
-              const clsMeta = doc.doc_classification ? DOC_CLASSIFICATION_MAP[doc.doc_classification] : null;
-              const isSecret = ['mat', 'toi_mat', 'tuyet_mat'].includes(doc.security_level);
-              const hasAiDone = doc.ai_status === 'completed' || doc.ai_status === 'confirmed';
-              const createdTasks = tasks.filter((t) => t.source_document_id === doc.id);
-              const isOutputDoc = ['result_report', 'evidence_submission'].includes(doc.doc_classification);
-
-              return (
-                <div
-                  key={doc.id}
-                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {doc.doc_code && (
-                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11.5px] font-semibold">
-                          {doc.doc_code}
-                        </span>
-                      )}
-                      {isOutputDoc ? (
-                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
-                          Văn bản hoàn thành
-                        </span>
-                      ) : clsMeta ? (
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${clsMeta.color}`}>
-                          {clsMeta.label}
-                        </span>
-                      ) : null}
-                      {isSecret && (
-                        <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold">Mật</span>
-                      )}
-                      {doc.ai_status === 'failed' && (
-                        <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-bold">Chưa phân tích được</span>
-                      )}
-                    </div>
-
-                    <p className="text-[14px] font-semibold text-slate-800 dark:text-white truncate">{doc.title}</p>
-                    <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-500">
-                      <span>{doc.source_type === 'gdrive' ? 'Google Drive' : 'Tải lên'}</span>
-                      <span>• {fmtDateVn(doc.issued_date || doc.created_at)}</span>
-                      {createdTasks.map((ct) => (
-                        <button
-                          key={ct.id}
-                          type="button"
-                          onClick={() => onOpenTask?.(ct.id)}
-                          className="px-2 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 hover:underline text-[11px] font-semibold"
+          <>
+            {/* BẢNG Ô LƯỚI DESKTOP */}
+            <div className="hidden lg:block overflow-x-auto">
+              <table
+                className="w-full table-fixed text-left border-collapse"
+                style={{ minWidth: `${docTableMinWidth}px` }}
+              >
+                <colgroup>
+                  {DOC_COLUMNS.map((col) => (
+                    <col key={col.key} style={{ width: `${docColWidths[col.key]}px` }} />
+                  ))}
+                </colgroup>
+                <thead>
+                  <tr className="bg-slate-100/95 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[13px] font-semibold select-none">
+                    {DOC_COLUMNS.map((col) => (
+                      <th
+                        key={col.key}
+                        className={`relative py-3 px-3 border border-slate-200 dark:border-slate-700 align-middle ${
+                          col.align === 'center' ? 'text-center' : 'text-left'
+                        }`}
+                      >
+                        <span className="block truncate">{col.label}</span>
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Kéo trái/phải để thay đổi độ rộng cột · Nhấp đúp để đặt lại"
+                          onMouseDown={(e) => startDocResize(col.key, e)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            resetDocCol(col.key);
+                          }}
+                          className="group absolute top-0 right-0 h-full w-2.5 cursor-col-resize z-10 flex justify-end"
                         >
-                          {ct.task_code}
-                        </button>
-                      ))}
+                          <span
+                            className={`w-[2px] h-full transition-colors ${
+                              docResizingCol === col.key
+                                ? 'bg-blue-600'
+                                : 'bg-transparent group-hover:bg-blue-400'
+                            }`}
+                          />
+                        </div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {documents.map((doc, idx) => {
+                    const clsMeta = doc.doc_classification ? DOC_CLASSIFICATION_MAP[doc.doc_classification] : null;
+                    const isSecret = ['mat', 'toi_mat', 'tuyet_mat'].includes(doc.security_level);
+                    const hasAiDone = doc.ai_status === 'completed' || doc.ai_status === 'confirmed';
+                    const createdTasks = tasks.filter((t) => t.source_document_id === doc.id);
+                    const isOutputDoc = ['result_report', 'evidence_submission'].includes(doc.doc_classification);
+
+                    return (
+                      <tr
+                        key={doc.id}
+                        className={`hover:bg-blue-50/35 dark:hover:bg-slate-800/40 align-top ${
+                          idx % 2 === 1 ? 'bg-slate-50/40 dark:bg-slate-900/20' : 'bg-white dark:bg-[#0f172a]'
+                        }`}
+                      >
+                        <td className="py-3 px-2 border border-slate-200 dark:border-slate-700 text-center text-[13px] text-slate-600 dark:text-slate-300 tabular-nums align-middle">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-2.5 border border-slate-200 dark:border-slate-700 text-center text-[13px] font-medium text-slate-700 dark:text-slate-200 break-words">
+                          {doc.doc_code || '—'}
+                        </td>
+                        <td className="py-3 px-2.5 border border-slate-200 dark:border-slate-700 text-center">
+                          <div className="flex flex-col items-center gap-1">
+                            {isOutputDoc ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11.5px] font-medium">
+                                Văn bản hoàn thành
+                              </span>
+                            ) : clsMeta ? (
+                              <span className={`px-2 py-0.5 rounded text-[11.5px] font-medium border ${clsMeta.color}`}>
+                                {clsMeta.label}
+                              </span>
+                            ) : (
+                              <span className="text-[12px] text-slate-400">Chưa phân loại</span>
+                            )}
+                            {isSecret && (
+                              <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[11px] font-medium">Mật</span>
+                            )}
+                            {doc.ai_status === 'failed' && (
+                              <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 text-[11px] font-medium">Chưa đọc được</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5 border border-slate-200 dark:border-slate-700 text-[13.5px] font-medium text-slate-900 dark:text-slate-100 leading-relaxed break-words">
+                          {doc.title}
+                        </td>
+                        <td className="py-3 px-2.5 border border-slate-200 dark:border-slate-700 text-center text-[12.5px] text-slate-600 dark:text-slate-300">
+                          <p className="font-medium">{doc.source_type === 'gdrive' ? 'Google Drive' : 'Tải lên'}</p>
+                          <p className="text-[12px] text-slate-500 tabular-nums mt-0.5">{fmtDateVn(doc.issued_date || doc.created_at)}</p>
+                        </td>
+                        <td className="py-3 px-2.5 border border-slate-200 dark:border-slate-700 text-center">
+                          {createdTasks.length > 0 ? (
+                            <div className="flex flex-wrap justify-center gap-1">
+                              {createdTasks.map((ct) => (
+                                <button
+                                  key={ct.id}
+                                  type="button"
+                                  onClick={() => onOpenTask?.(ct.id)}
+                                  className="px-2 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 hover:underline text-[11.5px] font-semibold"
+                                >
+                                  {ct.task_code}
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[12px] text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-2.5 border border-slate-200 dark:border-slate-700 break-words">
+                          <div className="flex flex-col items-center gap-1.5">
+                            {doc.storage_url && !isSecret && (
+                              <a
+                                href={doc.storage_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-blue-700 dark:text-blue-400 hover:underline text-center break-all"
+                              >
+                                <span className="line-clamp-2">{doc.file_name || 'Mở tệp'}</span>
+                                <ExternalLink size={12} className="shrink-0" />
+                              </a>
+                            )}
+                            <div className="flex items-center gap-1.5">
+                              {canUpload && !isSecret && (!hasAiDone || doc.ai_status === 'failed') && (
+                                <button
+                                  type="button"
+                                  disabled={analyzingId === doc.id}
+                                  onClick={() => handleAnalyzeExisting(doc, doc.ai_status === 'failed')}
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11.5px] font-medium flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  {analyzingId === doc.id ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                                  Phân tích
+                                </button>
+                              )}
+                              {canSyncDrive && (
+                                <button
+                                  type="button"
+                                  disabled={deletingId === doc.id}
+                                  onClick={() => handleDeleteDocument(doc)}
+                                  title="Xóa văn bản"
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-50"
+                                >
+                                  {deletingId === doc.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* DANH SÁCH GỌN MOBILE */}
+            <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {documents.map((doc) => {
+                const isSecret = ['mat', 'toi_mat', 'tuyet_mat'].includes(doc.security_level);
+                return (
+                  <div key={doc.id} className="p-3.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-slate-600">{doc.doc_code || '—'}</span>
+                      <span className="text-[11.5px] text-slate-500">{fmtDateVn(doc.issued_date || doc.created_at)}</span>
+                    </div>
+                    <p className="text-[13.5px] font-semibold text-slate-800 dark:text-white">{doc.title}</p>
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[12px] text-slate-500">{doc.source_type === 'gdrive' ? 'Google Drive' : 'Tải lên'}</span>
+                      {doc.storage_url && !isSecret && (
+                        <a href={doc.storage_url} target="_blank" rel="noreferrer" className="text-[12px] font-semibold text-blue-600 hover:underline flex items-center gap-1">
+                          Mở tệp <ExternalLink size={11} />
+                        </a>
+                      )}
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {doc.storage_url && !isSecret && (
-                      <a
-                        href={doc.storage_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1"
-                      >
-                        Mở <ExternalLink size={11} />
-                      </a>
-                    )}
-                    {canUpload && !isSecret && (!hasAiDone || doc.ai_status === 'failed') && (
-                      <button
-                        type="button"
-                        disabled={analyzingId === doc.id}
-                        onClick={() => handleAnalyzeExisting(doc, doc.ai_status === 'failed')}
-                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
-                      >
-                        {analyzingId === doc.id ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
-                        Phân tích
-                      </button>
-                    )}
-                    {canSyncDrive && (
-                      <button
-                        type="button"
-                        disabled={deletingId === doc.id}
-                        onClick={() => handleDeleteDocument(doc)}
-                        title="Xóa văn bản"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-50"
-                      >
-                        {deletingId === doc.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
     </div>

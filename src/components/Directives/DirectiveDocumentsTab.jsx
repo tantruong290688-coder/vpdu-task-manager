@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Upload, Sparkles, ShieldAlert, CheckCircle2, XCircle, FileText,
   Cloud, Loader2, RefreshCw, AlertTriangle, ExternalLink, Trash2,
@@ -88,6 +88,8 @@ export default function DirectiveDocumentsTab({
 
   const [analyzingId, setAnalyzingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+  const [selectedDocIds, setSelectedDocIds] = useState([]);
+  const [bulkDeletingDocs, setBulkDeletingDocs] = useState(false);
   const [processingProposalId, setProcessingProposalId] = useState(null);
   const [confirmingAll, setConfirmingAll] = useState(false);
   const [syncingDrive, setSyncingDrive] = useState(false);
@@ -280,6 +282,58 @@ export default function DirectiveDocumentsTab({
       toast.error(err.message);
     } finally {
       setProcessingProposalId(null);
+    }
+  };
+
+  const visibleDocIdSet = useMemo(() => new Set(documents.map((d) => d.id)), [documents]);
+  const effectiveDocSelectedIds = useMemo(
+    () => selectedDocIds.filter((id) => visibleDocIdSet.has(id)),
+    [selectedDocIds, visibleDocIdSet]
+  );
+  const selectedDocIdSet = useMemo(() => new Set(effectiveDocSelectedIds), [effectiveDocSelectedIds]);
+  const allDocsSelected = documents.length > 0 && effectiveDocSelectedIds.length === documents.length;
+
+  const toggleDocRow = (id) => {
+    setSelectedDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleAllDocs = () => {
+    if (allDocsSelected) setSelectedDocIds([]);
+    else setSelectedDocIds(documents.map((d) => d.id));
+  };
+
+  const handleBulkDeleteDocuments = async () => {
+    const selectedDocs = documents.filter((d) => selectedDocIdSet.has(d.id));
+    if (!selectedDocs.length) return;
+    const hasGdrive = selectedDocs.some((d) => d.source_type === 'gdrive');
+    const ok = window.confirm(
+      `Bạn có chắc muốn xóa ${selectedDocs.length} văn bản đã chọn khỏi danh sách?${
+        hasGdrive ? '\n(Các tệp đồng bộ từ Google Drive chỉ xóa khỏi ứng dụng, KHÔNG xóa tệp gốc trên Drive.)' : ''
+      }`
+    );
+    if (!ok) return;
+
+    setBulkDeletingDocs(true);
+    let deleted = 0;
+    let failed = 0;
+    try {
+      for (const doc of selectedDocs) {
+        try {
+          await deleteDirectiveDocument({ doc, profile });
+          deleted++;
+        } catch {
+          failed++;
+        }
+      }
+      if (deleted > 0) {
+        toast.success(`Đã xóa ${deleted}/${selectedDocs.length} văn bản${failed ? ` (${failed} lỗi)` : ''}`);
+        setSelectedDocIds([]);
+        onChanged?.();
+      } else {
+        toast.error('Không thể xóa các văn bản đã chọn.');
+      }
+    } finally {
+      setBulkDeletingDocs(false);
     }
   };
 
@@ -603,6 +657,33 @@ export default function DirectiveDocumentsTab({
           </div>
         </div>
 
+        {canSyncDrive && effectiveDocSelectedIds.length > 0 && (
+          <div className="px-4 py-2.5 bg-red-50 dark:bg-red-950/35 border-b border-red-200 dark:border-red-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[13px] font-semibold text-red-800 dark:text-red-200">
+              Đã chọn <strong className="tabular-nums">{effectiveDocSelectedIds.length}</strong> / {documents.length} văn bản
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedDocIds([])}
+                disabled={bulkDeletingDocs}
+                className="px-3 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[12px] font-medium hover:bg-slate-50"
+              >
+                Bỏ chọn
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeletingDocs}
+                onClick={handleBulkDeleteDocuments}
+                className="px-3.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12px] font-semibold flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {bulkDeletingDocs ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                {bulkDeletingDocs ? 'Đang xóa...' : `Xóa đã chọn (${effectiveDocSelectedIds.length})`}
+              </button>
+            </div>
+          </div>
+        )}
+
         {documents.length === 0 ? (
           <div className="p-8 text-center text-slate-400 text-[13px]">Chưa có văn bản nào.</div>
         ) : (
@@ -611,15 +692,30 @@ export default function DirectiveDocumentsTab({
             <div className="hidden lg:block overflow-x-auto">
               <table
                 className="w-full table-fixed text-left border-collapse"
-                style={{ minWidth: `${docTableMinWidth}px` }}
+                style={{ minWidth: `${docTableMinWidth + (canSyncDrive ? 44 : 0)}px` }}
               >
                 <colgroup>
+                  {canSyncDrive && <col style={{ width: '44px' }} />}
                   {DOC_COLUMNS.map((col) => (
                     <col key={col.key} style={{ width: `${docColWidths[col.key]}px` }} />
                   ))}
                 </colgroup>
                 <thead>
                   <tr className="bg-slate-100/95 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[13px] font-semibold select-none">
+                    {canSyncDrive && (
+                      <th className="py-3 px-2 border border-slate-200 dark:border-slate-700 text-center align-middle">
+                        <input
+                          type="checkbox"
+                          checked={allDocsSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = effectiveDocSelectedIds.length > 0 && !allDocsSelected;
+                          }}
+                          onChange={toggleAllDocs}
+                          title={allDocsSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                          className="w-4 h-4 rounded border-slate-300 text-[#b91c1c] cursor-pointer align-middle"
+                        />
+                      </th>
+                    )}
                     {DOC_COLUMNS.map((col) => (
                       <th
                         key={col.key}
@@ -658,14 +754,30 @@ export default function DirectiveDocumentsTab({
                     const hasAiDone = doc.ai_status === 'completed' || doc.ai_status === 'confirmed';
                     const createdTasks = tasks.filter((t) => t.source_document_id === doc.id);
                     const isOutputDoc = ['result_report', 'evidence_submission'].includes(doc.doc_classification);
+                    const isSelected = selectedDocIdSet.has(doc.id);
 
                     return (
                       <tr
                         key={doc.id}
                         className={`hover:bg-blue-50/35 dark:hover:bg-slate-800/40 align-top ${
-                          idx % 2 === 1 ? 'bg-slate-50/40 dark:bg-slate-900/20' : 'bg-white dark:bg-[#0f172a]'
+                          isSelected
+                            ? 'bg-red-50/55 dark:bg-red-950/25'
+                            : idx % 2 === 1
+                            ? 'bg-slate-50/40 dark:bg-slate-900/20'
+                            : 'bg-white dark:bg-[#0f172a]'
                         }`}
                       >
+                        {canSyncDrive && (
+                          <td className="py-3 px-2 border border-slate-200 dark:border-slate-700 text-center align-middle">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleDocRow(doc.id)}
+                              aria-label={`Chọn văn bản ${doc.title}`}
+                              className="w-4 h-4 rounded border-slate-300 text-[#b91c1c] cursor-pointer align-middle"
+                            />
+                          </td>
+                        )}
                         <td className="py-3 px-2 border border-slate-200 dark:border-slate-700 text-center text-[13px] text-slate-600 dark:text-slate-300 tabular-nums align-middle">
                           {idx + 1}
                         </td>
@@ -768,10 +880,21 @@ export default function DirectiveDocumentsTab({
             <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
               {documents.map((doc) => {
                 const isSecret = ['mat', 'toi_mat', 'tuyet_mat'].includes(doc.security_level);
+                const isSelected = selectedDocIdSet.has(doc.id);
                 return (
-                  <div key={doc.id} className="p-3.5 space-y-1.5">
+                  <div key={doc.id} className={`p-3.5 space-y-1.5 ${isSelected ? 'bg-red-50/40 dark:bg-red-950/20' : ''}`}>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-slate-600">{doc.doc_code || '—'}</span>
+                      <div className="flex items-center gap-2">
+                        {canSyncDrive && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleDocRow(doc.id)}
+                            className="w-4 h-4 rounded border-slate-300 text-[#b91c1c] cursor-pointer"
+                          />
+                        )}
+                        <span className="text-[12px] font-semibold text-slate-600">{doc.doc_code || '—'}</span>
+                      </div>
                       <span className="text-[11.5px] text-slate-500">{fmtDateVn(doc.issued_date || doc.created_at)}</span>
                     </div>
                     <p className="text-[13.5px] font-semibold text-slate-800 dark:text-white">{doc.title}</p>

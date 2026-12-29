@@ -41,6 +41,7 @@ export default function Directives() {
   const [editingTask, setEditingTask] = useState(null);
   const [assigningTask, setAssigningTask] = useState(null);
   const [deletingTaskId, setDeletingTaskId] = useState(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [showSettings, setShowSettings] = useState(rawTab === 'agencies');
   const [syncingDrive, setSyncingDrive] = useState(false);
 
@@ -121,6 +122,43 @@ export default function Directives() {
       toast.error(err.message || 'Không thể xóa nhiệm vụ này.');
     } finally {
       setDeletingTaskId(null);
+    }
+  };
+
+  const handleBulkDeleteTasks = async (selectedTasks = []) => {
+    if (!selectedTasks.length) return false;
+    const sample = selectedTasks
+      .slice(0, 5)
+      .map((t) => `• [${t.task_code}] ${t.title}`)
+      .join('\n');
+    const more = selectedTasks.length > 5 ? `\n... và ${selectedTasks.length - 5} nhiệm vụ khác` : '';
+    const ok = window.confirm(
+      `Bạn có chắc muốn xóa ${selectedTasks.length} nhiệm vụ đã chọn?\n\n${sample}${more}\n\nBáo cáo và minh chứng riêng của các nhiệm vụ này sẽ bị xóa theo.`
+    );
+    if (!ok) return false;
+
+    setBulkDeleting(true);
+    let deleted = 0;
+    let failed = 0;
+    try {
+      for (const task of selectedTasks) {
+        try {
+          await deleteDirectiveTask({ task, profile });
+          if (openTaskId === task.id) handleOpenDetail(null);
+          deleted++;
+        } catch {
+          failed++;
+        }
+      }
+      if (deleted > 0) {
+        toast.success(`Đã xóa ${deleted}/${selectedTasks.length} nhiệm vụ${failed ? ` (${failed} lỗi)` : ''}`);
+        invalidateAll();
+      } else {
+        toast.error('Không thể xóa các nhiệm vụ đã chọn.');
+      }
+      return deleted > 0;
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -248,7 +286,9 @@ export default function Directives() {
           agencies={agenciesQuery.data || []}
           onOpenDetail={handleOpenDetail}
           onDeleteTask={handleDeleteTask}
+          onBulkDeleteTasks={handleBulkDeleteTasks}
           deletingTaskId={deletingTaskId}
+          bulkDeleting={bulkDeleting}
           onRefresh={invalidateAll}
           defaultUrgeMode={rawTab === 'reminders'}
         />

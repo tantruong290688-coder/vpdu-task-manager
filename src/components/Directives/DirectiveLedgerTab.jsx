@@ -64,7 +64,9 @@ export default function DirectiveLedgerTab({
   agencies = [],
   onOpenDetail,
   onDeleteTask,
+  onBulkDeleteTasks,
   deletingTaskId = null,
+  bulkDeleting = false,
   onRefresh,
   defaultUrgeMode = false,
 }) {
@@ -74,6 +76,7 @@ export default function DirectiveLedgerTab({
   const [draftText, setDraftText] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
   const [draftTaskRef, setDraftTaskRef] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
 
   const {
     widths: colWidths,
@@ -87,6 +90,31 @@ export default function DirectiveLedgerTab({
 
   const canDelete = canManageDirectives(profile);
   const todayVn = getTodayVnStr();
+
+  // Chỉ giữ các ID đang còn tồn tại trong danh sách đang hiển thị
+  const visibleIdSet = useMemo(() => new Set(tasks.map((t) => t.id)), [tasks]);
+  const effectiveSelectedIds = useMemo(
+    () => selectedIds.filter((id) => visibleIdSet.has(id)),
+    [selectedIds, visibleIdSet]
+  );
+  const selectedIdSet = useMemo(() => new Set(effectiveSelectedIds), [effectiveSelectedIds]);
+  const allVisibleSelected = tasks.length > 0 && effectiveSelectedIds.length === tasks.length;
+
+  const toggleSelectRow = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) setSelectedIds([]);
+    else setSelectedIds(tasks.map((t) => t.id));
+  };
+
+  const handleBulkDeleteClick = async () => {
+    const selectedTasks = tasks.filter((t) => selectedIdSet.has(t.id));
+    if (!selectedTasks.length) return;
+    const ok = await onBulkDeleteTasks?.(selectedTasks);
+    if (ok) setSelectedIds([]);
+  };
 
   // Đếm nhanh các nhóm chính trực tiếp trên nút lọc (bỏ toàn bộ thẻ KPI rối mắt)
   const counts = useMemo(() => {
@@ -467,6 +495,34 @@ export default function DirectiveLedgerTab({
         </div>
       ) : (
         <>
+          {/* THANH XÓA HÀNG LOẠT KHI ĐÃ CHỌN NHIỀU DÒNG */}
+          {canDelete && effectiveSelectedIds.length > 0 && (
+            <div className="bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+              <span className="text-[13px] font-semibold text-red-800 dark:text-red-200">
+                Đã chọn <strong className="tabular-nums">{effectiveSelectedIds.length}</strong> / {tasks.length} nhiệm vụ
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  disabled={bulkDeleting}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[12.5px] font-medium hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Bỏ chọn
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={handleBulkDeleteClick}
+                  className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12.5px] font-semibold flex items-center gap-1.5 shadow-xs disabled:opacity-60"
+                >
+                  {bulkDeleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  {bulkDeleting ? 'Đang xóa...' : `Xóa đã chọn (${effectiveSelectedIds.length})`}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* BẢNG DẠNG Ô LƯỚI CÓ KÉO GIÃN ĐỘ RỘNG CỘT (DESKTOP) */}
           <div className="hidden lg:block bg-white dark:bg-[#0f172a] rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
             <div className="px-3.5 py-2 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-[12px] text-slate-500">
@@ -487,15 +543,30 @@ export default function DirectiveLedgerTab({
             <div className="overflow-x-auto">
               <table
                 className="w-full table-fixed text-left border-collapse"
-                style={{ minWidth: `${tableMinWidth}px` }}
+                style={{ minWidth: `${tableMinWidth + (canDelete ? 44 : 0)}px` }}
               >
                 <colgroup>
+                  {canDelete && <col style={{ width: '44px' }} />}
                   {LEDGER_COLUMNS.map((col) => (
                     <col key={col.key} style={{ width: `${colWidths[col.key]}px` }} />
                   ))}
                 </colgroup>
                 <thead>
                   <tr className="bg-slate-100/95 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[13px] font-semibold select-none">
+                    {canDelete && (
+                      <th className="py-3 px-2 border border-slate-200 dark:border-slate-700 text-center align-middle">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = effectiveSelectedIds.length > 0 && !allVisibleSelected;
+                          }}
+                          onChange={toggleSelectAll}
+                          title={allVisibleSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                          className="w-4 h-4 rounded border-slate-300 text-[#b91c1c] cursor-pointer align-middle"
+                        />
+                      </th>
+                    )}
                     {LEDGER_COLUMNS.map((col) => (
                       <th
                         key={col.key}
@@ -530,6 +601,7 @@ export default function DirectiveLedgerTab({
                 <tbody>
                   {tasks.map((t, index) => {
                     const isDone = t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status);
+                    const isSelected = selectedIdSet.has(t.id);
                     const dl = getDirectiveDeadlineState(t);
                     const st = DIRECTIVE_STATUS_MAP[t.business_status] || DIRECTIVE_STATUS_MAP.assigned;
                     const latestEv = (t.directive_evidences || []).find((e) => e.storage_url) || (t.directive_evidences || [])[0];
@@ -539,13 +611,30 @@ export default function DirectiveLedgerTab({
                         key={t.id}
                         onClick={() => onOpenDetail(t.id)}
                         className={`hover:bg-blue-50/40 dark:hover:bg-slate-800/50 cursor-pointer transition-colors align-top ${
-                          isDone
+                          isSelected
+                            ? 'bg-red-50/55 dark:bg-red-950/25'
+                            : isDone
                             ? 'bg-emerald-50/25 dark:bg-emerald-950/10'
                             : index % 2 === 1
                             ? 'bg-slate-50/40 dark:bg-slate-900/20'
                             : 'bg-white dark:bg-[#0f172a]'
                         }`}
                       >
+                        {canDelete && (
+                          <td
+                            className="py-3.5 px-2 border border-slate-200 dark:border-slate-700 text-center align-middle"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectRow(t.id)}
+                              aria-label={`Chọn nhiệm vụ ${t.task_code}`}
+                              className="w-4 h-4 rounded border-slate-300 text-[#b91c1c] cursor-pointer align-middle"
+                            />
+                          </td>
+                        )}
+
                         {/* STT */}
                         <td className="py-3.5 px-2.5 border border-slate-200 dark:border-slate-700 text-center text-[13.5px] font-medium text-slate-600 dark:text-slate-300 tabular-nums align-middle">
                           {index + 1}
@@ -704,18 +793,33 @@ export default function DirectiveLedgerTab({
           <div className="lg:hidden space-y-2.5">
             {tasks.map((t) => {
               const isDone = t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status);
+              const isSelected = selectedIdSet.has(t.id);
               const dl = getDirectiveDeadlineState(t);
               const latestEv = (t.directive_evidences || []).find((e) => e.storage_url) || (t.directive_evidences || [])[0];
               return (
                 <div
                   key={t.id}
                   onClick={() => onOpenDetail(t.id)}
-                  className="bg-white dark:bg-[#0f172a] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2"
+                  className={`p-3.5 rounded-2xl border shadow-sm space-y-2 ${
+                    isSelected
+                      ? 'bg-red-50/50 dark:bg-red-950/25 border-red-300 dark:border-red-800'
+                      : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-semibold text-[#b91c1c] dark:text-red-400">
-                      {t.source_doc_number || t.task_code}
-                    </span>
+                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                      {canDelete && (
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectRow(t.id)}
+                          className="w-4 h-4 rounded border-slate-300 text-[#b91c1c] cursor-pointer"
+                        />
+                      )}
+                      <span className="text-[12px] font-semibold text-[#b91c1c] dark:text-red-400">
+                        {t.source_doc_number || t.task_code}
+                      </span>
+                    </div>
                     {isDone ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
                         <CheckCircle2 size={12} /> Hoàn thành

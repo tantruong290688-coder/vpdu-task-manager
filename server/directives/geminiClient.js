@@ -3,16 +3,38 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 /* global process */
 
 const DEFAULT_SMART_MODELS = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
+  'gemini-3.6-flash',
   'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
 ];
 const DEFAULT_FAST_MODELS = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
 ];
+
+// Các mô hình thế hệ mới có suy luận nội bộ: không ép temperature/trần output thấp để tránh cắt câu trả lời
+const REASONING_MODELS = new Set([
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+]);
+
+export function isReasoningGeminiModel(modelName) {
+  return REASONING_MODELS.has(modelName);
+}
+
+const ATTEMPT_TIMEOUT_MS = 90_000;
 
 function parseEnvModels(raw) {
   if (!raw || typeof raw !== 'string') return [];
@@ -79,29 +101,35 @@ export async function callGemini({
 
   for (const modelName of candidateModels) {
     try {
-      const generationConfig = {
-        temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.2,
-      };
-      if (maxOutputTokens && Number.isFinite(Number(maxOutputTokens))) {
-        generationConfig.maxOutputTokens = Number(maxOutputTokens);
+      const isReasoning = REASONING_MODELS.has(modelName);
+      const generationConfig = {};
+      if (!isReasoning) {
+        generationConfig.temperature = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.2;
+        if (maxOutputTokens && Number.isFinite(Number(maxOutputTokens))) {
+          generationConfig.maxOutputTokens = Number(maxOutputTokens);
+        }
       }
       if (jsonMode) {
         generationConfig.responseMimeType = 'application/json';
       }
 
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        generationConfig,
-        systemInstruction:
-          systemInstruction ||
-          'Bạn là chuyên gia tham mưu, theo dõi văn bản chỉ đạo của Văn phòng Đảng ủy xã Trà Bồng. TUYỆT ĐỐI KHÔNG suy diễn nội dung, thời hạn, trách nhiệm hoặc số liệu không có trong tài liệu hoặc dữ liệu cung cấp. Luôn trích dẫn căn cứ rõ ràng.',
-      });
+      const model = genAI.getGenerativeModel(
+        {
+          model: modelName,
+          generationConfig,
+          systemInstruction:
+            systemInstruction ||
+            'Bạn là chuyên gia tham mưu, theo dõi văn bản chỉ đạo của Văn phòng Đảng ủy xã Trà Bồng. TUYỆT ĐỐI KHÔNG suy diễn nội dung, thời hạn, trách nhiệm hoặc số liệu không có trong tài liệu hoặc dữ liệu cung cấp. Luôn trích dẫn căn cứ rõ ràng.',
+        },
+        { timeout: ATTEMPT_TIMEOUT_MS }
+      );
 
       const result = filePart
         ? await model.generateContent([prompt, filePart])
         : await model.generateContent(prompt);
 
       const text = result.response.text();
+      if (!text || !text.trim()) throw new Error('Mô hình trả về nội dung trống.');
       return { text, model: modelName };
     } catch (error) {
       console.error(`[directive-gemini] ${modelName} failed:`, error?.message);

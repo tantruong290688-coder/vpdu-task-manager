@@ -200,7 +200,7 @@ export default function Directives() {
         <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 flex items-start gap-3 text-[13px]">
           <AlertTriangle size={18} className="shrink-0 mt-0.5" />
           <div>
-            <p className="font-black">Chưa khởi tạo bảng dữ liệu (Migration 051)</p>
+            <p className="font-semibold">Chưa khởi tạo bảng dữ liệu (Migration 051)</p>
             <p className="text-[12px] mt-0.5">{schemaError.message}</p>
           </div>
         </div>
@@ -284,8 +284,8 @@ export default function Directives() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 bg-white dark:bg-[#0f172a] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
-              <h2 className="text-[15px] font-black text-slate-800 dark:text-white flex items-center gap-2">
-                <Settings size={16} className="text-[#b91c1c]" /> Cài đặt thư mục Google Drive &amp; Cơ quan tham mưu
+              <h2 className="text-[15.5px] font-bold text-slate-800 dark:text-white flex items-center gap-2">
+                <Settings size={17} className="text-[#b91c1c]" /> Cài đặt thư mục Google Drive &amp; Cơ quan tham mưu
               </h2>
               <button
                 type="button"

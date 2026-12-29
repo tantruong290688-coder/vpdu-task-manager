@@ -286,7 +286,7 @@ export default function DirectiveLedgerTab({
       {draftText && (
         <div className="bg-white dark:bg-[#0f172a] rounded-2xl border-2 border-indigo-300 dark:border-indigo-700 p-4 space-y-3 shadow-md">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-[14px] font-black text-indigo-800 dark:text-indigo-300">{draftTitle}</h4>
+            <h4 className="text-[14.5px] font-bold text-indigo-800 dark:text-indigo-300">{draftTitle}</h4>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -337,18 +337,18 @@ export default function DirectiveLedgerTab({
                 >
                   <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Building2 size={15} className="text-[#b91c1c]" />
-                      <span className="text-[13.5px] font-black text-slate-800 dark:text-white">{group.agencyName}</span>
-                      <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-[10.5px] font-bold">
+                      <Building2 size={16} className="text-[#b91c1c]" />
+                      <span className="text-[14.5px] font-bold text-slate-800 dark:text-white">{group.agencyName}</span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-[11.5px] font-medium">
                         {group.tasks.length} việc chưa xong
                       </span>
                       {group.overdueCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10.5px] font-black">
+                        <span className="px-2.5 py-0.5 rounded-full bg-red-100 text-red-700 text-[11.5px] font-semibold">
                           {group.overdueCount} quá hạn
                         </span>
                       )}
                       {group.dueSoonCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10.5px] font-black">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11.5px] font-semibold">
                           {group.dueSoonCount} sắp hạn
                         </span>
                       )}
@@ -417,7 +417,7 @@ export default function DirectiveLedgerTab({
         </div>
       ) : tasks.length === 0 ? (
         <div className="bg-white dark:bg-[#0f172a] p-10 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1.5">
-          <p className="text-[14px] font-extrabold text-slate-700 dark:text-slate-200">
+          <p className="text-[14.5px] font-semibold text-slate-700 dark:text-slate-200">
             Không có nhiệm vụ nào phù hợp bộ lọc
           </p>
           <p className="text-[12px] text-slate-500">
@@ -609,18 +609,18 @@ export default function DirectiveLedgerTab({
                   className="bg-white dark:bg-[#0f172a] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-black text-[#b91c1c] dark:text-red-400">
+                    <span className="text-[12px] font-semibold text-[#b91c1c] dark:text-red-400">
                       {t.source_doc_number || t.task_code}
                     </span>
                     {isDone ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                        <CheckCircle2 size={11} /> Hoàn thành
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                        <CheckCircle2 size={12} /> Hoàn thành
                       </span>
                     ) : (
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] ${dl.color}`}>{dl.label}</span>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${dl.color}`}>{dl.label}</span>
                     )}
                   </div>
-                  <p className="text-[13.5px] font-extrabold text-slate-800 dark:text-white leading-snug">{t.title}</p>
+                  <p className="text-[14px] font-semibold text-slate-900 dark:text-white leading-relaxed">{t.title}</p>
                   <p className="text-[11.5px] text-slate-600 dark:text-slate-300">
                     <strong>{t.lead_agency_name}</strong> • Hạn: <strong>{fmtDateVn(t.due_date)}</strong>
                   </p>

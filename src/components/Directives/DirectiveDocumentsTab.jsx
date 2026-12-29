@@ -52,6 +52,7 @@ export default function DirectiveDocumentsTab({
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [editingProposalId, setEditingProposalId] = useState(null);
   const [proposalDrafts, setProposalDrafts] = useState({});
+  const [showAllProposals, setShowAllProposals] = useState(false);
   const [driveCfg, setDriveCfg] = useState(null);
 
   useEffect(() => {
@@ -310,7 +311,7 @@ export default function DirectiveDocumentsTab({
                   type="button"
                   onClick={handleSyncDrive}
                   disabled={syncingDrive}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-extrabold flex items-center gap-1.5 shadow-sm disabled:opacity-60"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[13px] font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-60 whitespace-nowrap"
                 >
                   {syncingDrive ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                   Đồng bộ &amp; Tự cập nhật
@@ -395,7 +396,7 @@ export default function DirectiveDocumentsTab({
               <button
                 type="submit"
                 disabled={uploading}
-                className="px-4 py-2 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-[12px] font-extrabold flex items-center gap-1.5 shadow-sm disabled:opacity-60 shrink-0"
+                className="px-4 py-2 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-[13px] font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-60 shrink-0 whitespace-nowrap"
               >
                 {uploading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
                 {isSecretSelected ? 'Lưu mục lục' : 'Tải lên & Tự cập nhật'}
@@ -407,14 +408,15 @@ export default function DirectiveDocumentsTab({
 
       {/* Hàng đợi chờ kiểm tra (CHỈ HIỆN khi có mục AI chưa chắc chắn cần Văn phòng xác nhận) */}
       {proposals.length > 0 && (
-        <div className="bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-amber-50/40 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-800/50 rounded-2xl p-4 sm:p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div>
-              <h3 className="text-[14px] font-black text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                <AlertTriangle size={16} /> Cần Văn phòng xác nhận ({proposals.length})
+              <h3 className="text-[15px] font-bold text-slate-800 dark:text-amber-100 flex items-center gap-2">
+                <AlertTriangle size={17} className="text-amber-600 shrink-0" />
+                <span>Cần Văn phòng xác nhận ({proposals.length})</span>
               </h3>
-              <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                Các mục dưới đây AI chưa chắc chắn hoàn toàn nên giữ lại để bạn kiểm tra 1 chạm.
+              <p className="text-[12.5px] text-slate-600 dark:text-slate-400 mt-0.5">
+                Các mục AI chưa chắc chắn hoàn toàn (hoặc còn thiếu cơ quan/thời hạn) — bạn có thể sửa nhanh hoặc bấm xác nhận.
               </p>
             </div>
             {proposals.filter((p) => p.proposal_type !== 'informational').length >= 2 && (
@@ -422,16 +424,16 @@ export default function DirectiveDocumentsTab({
                 type="button"
                 disabled={confirmingAll}
                 onClick={handleConfirmAll}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11.5px] font-bold flex items-center gap-1"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-semibold flex items-center gap-1.5 shadow-sm whitespace-nowrap"
               >
-                {confirmingAll ? <Loader2 size={13} className="animate-spin" /> : <CheckCheck size={13} />}
+                {confirmingAll ? <Loader2 size={14} className="animate-spin" /> : <CheckCheck size={15} />}
                 Xác nhận tất cả
               </button>
             )}
           </div>
 
           <div className="space-y-2.5">
-            {proposals.map((prop) => {
+            {(showAllProposals ? proposals : proposals.slice(0, 6)).map((prop) => {
               const isEdit = editingProposalId === prop.id;
               const pData = isEdit ? proposalDrafts[prop.id] || {} : prop.proposed_data || {};
               const updateDraft = (k, v) =>
@@ -441,17 +443,19 @@ export default function DirectiveDocumentsTab({
                 }));
 
               return (
-                <div key={prop.id} className="bg-white dark:bg-[#0f172a] rounded-xl p-3.5 border border-amber-200/80 dark:border-slate-700 space-y-2">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-[10px] font-black">
-                        {PROPOSAL_TYPE_LABELS[prop.proposal_type] || prop.proposal_type}
-                      </span>
-                      <span className="ml-2 text-[11px] text-slate-500">
-                        {prop.document?.doc_code || prop.document?.title}
-                      </span>
+                <div key={prop.id} className="bg-white dark:bg-[#0f172a] rounded-xl px-4 py-3.5 border border-slate-200/90 dark:border-slate-700 shadow-xs space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-[11.5px] font-medium">
+                          {PROPOSAL_TYPE_LABELS[prop.proposal_type] || prop.proposal_type}
+                        </span>
+                        <span className="text-[12.5px] text-slate-500 dark:text-slate-400 font-medium">
+                          {prop.document?.doc_code || prop.document?.title}
+                        </span>
+                      </div>
                       {!isEdit && (
-                        <p className="text-[13px] font-extrabold text-slate-800 dark:text-white mt-1">
+                        <p className="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 leading-relaxed">
                           {pData.title || prop.target_task?.title || 'Đề xuất cập nhật'}
                         </p>
                       )}
@@ -466,17 +470,17 @@ export default function DirectiveDocumentsTab({
                             setProposalDrafts((prev) => ({ ...prev, [prop.id]: { ...(prop.proposed_data || {}) } }));
                           }
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[12.5px] font-medium flex items-center gap-1 whitespace-nowrap"
                       >
-                        <Edit3 size={11} /> {isEdit ? 'Hủy' : 'Sửa'}
+                        <Edit3 size={13} /> {isEdit ? 'Hủy' : 'Sửa'}
                       </button>
                       <button
                         type="button"
                         disabled={processingProposalId === prop.id}
                         onClick={() => handleConfirmProposal(prop)}
-                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12.5px] font-semibold flex items-center gap-1 whitespace-nowrap"
                       >
-                        {processingProposalId === prop.id ? <Loader2 size={11} className="animate-spin" /> : <CheckCircle2 size={12} />}
+                        {processingProposalId === prop.id ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={14} />}
                         Xác nhận
                       </button>
                       <button
@@ -486,31 +490,43 @@ export default function DirectiveDocumentsTab({
                         className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
                         title="Bỏ qua"
                       >
-                        <XCircle size={14} />
+                        <XCircle size={16} />
                       </button>
                     </div>
                   </div>
 
                   {isEdit ? (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                      <input className={`${inputCls} sm:col-span-3`} value={pData.title || ''} onChange={(e) => updateDraft('title', e.target.value)} placeholder="Nội dung nhiệm vụ" />
-                      <select className={inputCls} value={pData.issuing_body || 'Ban Thường vụ Đảng ủy'} onChange={(e) => updateDraft('issuing_body', e.target.value)}>
+                      <input className={`${inputCls} sm:col-span-3 text-[13px]`} value={pData.title || ''} onChange={(e) => updateDraft('title', e.target.value)} placeholder="Nội dung nhiệm vụ" />
+                      <select className={`${inputCls} text-[13px]`} value={pData.issuing_body || 'Ban Thường vụ Đảng ủy'} onChange={(e) => updateDraft('issuing_body', e.target.value)}>
                         {ISSUING_BODIES.map((b) => <option key={b} value={b}>{b}</option>)}
                       </select>
-                      <input className={inputCls} value={pData.lead_agency_name || ''} onChange={(e) => updateDraft('lead_agency_name', e.target.value)} placeholder="Cơ quan tham mưu" />
-                      <input type="date" className={inputCls} value={pData.due_date || ''} onChange={(e) => updateDraft('due_date', e.target.value)} />
+                      <input className={`${inputCls} text-[13px]`} value={pData.lead_agency_name || ''} onChange={(e) => updateDraft('lead_agency_name', e.target.value)} placeholder="Cơ quan tham mưu" />
+                      <input type="date" className={`${inputCls} text-[13px]`} value={pData.due_date || ''} onChange={(e) => updateDraft('due_date', e.target.value)} />
                     </div>
                   ) : (
-                    <p className="text-[11.5px] text-slate-600 dark:text-slate-300">
-                      Cơ quan: <strong>{pData.lead_agency_name || prop.target_task?.lead_agency_name || 'Chưa ghi rõ'}</strong>
-                      {' • '}Hạn: <strong>{fmtDateVn(pData.due_date || prop.target_task?.due_date)}</strong>
-                      {pData.required_product ? ` • Sản phẩm: ${pData.required_product}` : ''}
+                    <p className="text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Cơ quan: <span className="font-medium text-slate-800 dark:text-slate-200">{pData.lead_agency_name || prop.target_task?.lead_agency_name || 'Chưa ghi rõ'}</span>
+                      {' · '}Hạn: <span className="font-medium text-slate-800 dark:text-slate-200 tabular-nums">{fmtDateVn(pData.due_date || prop.target_task?.due_date)}</span>
+                      {pData.required_product ? <> · Sản phẩm: <span className="font-medium text-slate-800 dark:text-slate-200">{pData.required_product}</span></> : ''}
                     </p>
                   )}
                 </div>
               );
             })}
           </div>
+
+          {proposals.length > 6 && (
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAllProposals((v) => !v)}
+                className="px-4 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[12.5px] font-medium hover:bg-slate-50"
+              >
+                {showAllProposals ? 'Thu gọn bớt' : `Xem thêm ${proposals.length - 6} mục khác`}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -548,7 +564,7 @@ export default function DirectiveDocumentsTab({
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {doc.doc_code && (
-                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10.5px] font-black">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11.5px] font-semibold">
                           {doc.doc_code}
                         </span>
                       )}
@@ -578,7 +594,7 @@ export default function DirectiveDocumentsTab({
                           key={ct.id}
                           type="button"
                           onClick={() => onOpenTask?.(ct.id)}
-                          className="px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 hover:underline text-[10px] font-black"
+                          className="px-2 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 hover:underline text-[11px] font-semibold"
                         >
                           {ct.task_code}
                         </button>

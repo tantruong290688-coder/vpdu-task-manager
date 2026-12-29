@@ -134,8 +134,8 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
       {canManage && (
         <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-[14px] font-black text-slate-800 dark:text-white flex items-center gap-2">
-              <Cloud size={16} className="text-blue-600" /> Kết nối thư mục Google Drive nguồn (Bước 1 &amp; Bước 4)
+            <h3 className="text-[15px] font-bold text-slate-800 dark:text-white flex items-center gap-2">
+              <Cloud size={17} className="text-blue-600" /> Kết nối thư mục Google Drive nguồn (Bước 1 &amp; Bước 4)
             </h3>
             {driveCfg.folder_id && (
               <a
@@ -158,7 +158,7 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Link hoặc Folder ID Google Drive</label>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Link hoặc Folder ID Google Drive</label>
               <input
                 className={inputCls}
                 value={driveCfg.folder_id || ''}
@@ -167,7 +167,7 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
               />
             </div>
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Tên thư mục hiển thị</label>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Tên thư mục hiển thị</label>
               <input
                 className={inputCls}
                 value={driveCfg.folder_name || ''}
@@ -228,8 +228,8 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
       {canManage && (
         <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-[14px] font-black text-slate-800 dark:text-white flex items-center gap-2">
-              <Clock size={15} className="text-amber-600" /> Lịch rà soát &amp; nhắc việc tự động
+            <h3 className="text-[15px] font-bold text-slate-800 dark:text-white flex items-center gap-2">
+              <Clock size={16} className="text-amber-600" /> Lịch rà soát &amp; nhắc việc tự động
             </h3>
             <button
               type="button"
@@ -251,7 +251,7 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
               Bật nhắc việc hằng ngày
             </label>
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Giờ rà soát (VN)</label>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Giờ rà soát (VN)</label>
               <input
                 type="time"
                 value={cronCfg.time_hhmm || '07:30'}
@@ -260,7 +260,7 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
               />
             </div>
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Nhắc trước hạn (ngày)</label>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Nhắc trước hạn (ngày)</label>
               <input
                 type="number"
                 min={1}
@@ -285,8 +285,8 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
       {/* Biểu mẫu thêm / sửa Cơ quan, đơn vị */}
       {canManage && (
         <form onSubmit={handleSaveAgency} className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3">
-          <h3 className="text-[14px] font-black text-slate-800 dark:text-white flex items-center gap-2">
-            <Plus size={16} className="text-[#b91c1c]" /> {form.id ? 'Cập nhật cơ quan, đơn vị' : 'Thêm cơ quan, đơn vị, tổ chức đảng trực thuộc'}
+          <h3 className="text-[15px] font-bold text-slate-800 dark:text-white flex items-center gap-2">
+            <Plus size={17} className="text-[#b91c1c]" /> {form.id ? 'Cập nhật cơ quan, đơn vị' : 'Thêm cơ quan, đơn vị, tổ chức đảng trực thuộc'}
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input className={inputCls} placeholder="Mã (VD: UBND_XA)" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />

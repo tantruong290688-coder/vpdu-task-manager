@@ -8,7 +8,7 @@ import { generateExecutiveReport } from '../server/directives/executiveReports.j
 import { syncGoogleDriveSourceFolder } from '../server/directives/gdriveSync.js';
 import { runDriveAutoPipeline, autoApplyDocumentProposals } from '../server/directives/autoPipeline.js';
 import { runDirectiveMonitor } from '../server/directives/cronMonitor.js';
-import { getGeminiModelList } from '../server/directives/geminiClient.js';
+import { getGeminiModelList, isReasoningGeminiModel } from '../server/directives/geminiClient.js';
 
 /* global process */
 
@@ -198,11 +198,12 @@ export default async function handler(req, res) {
   for (const modelName of candidateModels) {
     try {
       const genAI = new GoogleGenerativeAI(apiKey);
-      const generationConfig = {
-        temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.4,
-      };
-      if (maxOutputTokens && Number.isFinite(Number(maxOutputTokens))) {
-        generationConfig.maxOutputTokens = Number(maxOutputTokens);
+      const generationConfig = {};
+      if (!isReasoningGeminiModel(modelName)) {
+        generationConfig.temperature = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.4;
+        if (maxOutputTokens && Number.isFinite(Number(maxOutputTokens))) {
+          generationConfig.maxOutputTokens = Number(maxOutputTokens);
+        }
       }
       const model = genAI.getGenerativeModel({ 
         model: modelName, 

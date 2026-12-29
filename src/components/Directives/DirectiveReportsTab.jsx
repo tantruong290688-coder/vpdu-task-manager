@@ -235,7 +235,7 @@ export default function DirectiveReportsTab({ documents = [], onOpenTask }) {
       {(narrativeDraft || data?.aiNarrative) && (
         <div className="bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11.5px] font-black uppercase text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+            <p className="text-[12px] font-semibold uppercase text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
               <Sparkles size={14} /> Dự thảo nhận xét báo cáo (kiểm tra, chỉnh sửa trước khi xuất Word)
             </p>
             <button
@@ -280,7 +280,7 @@ export default function DirectiveReportsTab({ documents = [], onOpenTask }) {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {d.doc_code && d.doc_code !== '—' && (
-                              <span className="px-2 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 text-[11px] font-black">
+                              <span className="px-2.5 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-[#b91c1c] dark:text-red-300 text-[12px] font-semibold">
                                 {d.doc_code}
                               </span>
                             )}
@@ -292,7 +292,7 @@ export default function DirectiveReportsTab({ documents = [], onOpenTask }) {
                           <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold">Tổng: {d.total}</span>
                           <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold">Xong: {d.completed} ({d.completion_rate}%)</span>
                           {d.overdue > 0 && (
-                            <span className="px-2.5 py-1 rounded-lg bg-red-100 text-red-700 font-black">Quá hạn: {d.overdue}</span>
+                            <span className="px-2.5 py-1 rounded-lg bg-red-100 text-red-700 font-semibold">Quá hạn: {d.overdue}</span>
                           )}
                         </div>
                       </div>
@@ -357,7 +357,7 @@ export default function DirectiveReportsTab({ documents = [], onOpenTask }) {
 
           {reportType === 'meeting' && ((sec.overdue || []).length > 0 || (sec.dueToday || []).length > 0) && (
             <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
-              <h4 className="text-[13px] font-black text-red-700 dark:text-red-400 flex items-center gap-1.5">
+              <h4 className="text-[14px] font-bold text-red-700 dark:text-red-400 flex items-center gap-1.5">
                 <AlertTriangle size={15} /> Nhiệm vụ quá hạn, đến hạn cần báo cáo Thường trực / BTV ({(sec.overdue || []).length + (sec.dueToday || []).length})
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">

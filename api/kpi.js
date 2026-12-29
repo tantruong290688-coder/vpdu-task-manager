@@ -12,7 +12,7 @@ import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { getGeminiModelList } from '../server/directives/geminiClient.js';
+import { getGeminiModelList, isReasoningGeminiModel } from '../server/directives/geminiClient.js';
 
 /* global process */
 
@@ -157,10 +157,10 @@ Tối đa 5 minh chứng KPI. KHÔNG tự xếp loại cán bộ.
 
       for (const m of models) {
         try {
-          const mdl    = genAI.getGenerativeModel({
-            model: m,
-            generationConfig: { temperature: 0.3, maxOutputTokens: 4096, responseMimeType: 'application/json' },
-          });
+          const genCfg = isReasoningGeminiModel(m)
+            ? { responseMimeType: 'application/json' }
+            : { temperature: 0.3, maxOutputTokens: 4096, responseMimeType: 'application/json' };
+          const mdl    = genAI.getGenerativeModel({ model: m, generationConfig: genCfg });
           const result = await mdl.generateContent(prompt);
           aiText    = result.response.text();
           modelUsed = m;

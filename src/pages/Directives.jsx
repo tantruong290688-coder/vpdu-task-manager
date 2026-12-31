@@ -166,6 +166,11 @@ export default function Directives() {
   const pendingProposalsCount = (proposalsQuery.data || []).length;
   const schemaError = tasksQuery.error;
   const allTasksList = allTasksQuery.data || [];
+  // Mặc định không hiện việc đã dừng theo dõi; xem lại ở nút lọc "Dừng theo dõi" hoặc khi tìm kiếm
+  const ledgerTasks =
+    urlFilter || extraFilters.keyword?.trim()
+      ? tasksQuery.data || []
+      : (tasksQuery.data || []).filter((t) => !['cancelled', 'replaced'].includes(t.business_status));
 
   const tabs = [
     { id: 'ledger', label: 'Theo dõi & Đôn đốc', icon: ClipboardList },
@@ -279,7 +284,7 @@ export default function Directives() {
       {/* Nội dung Tab */}
       {activeTab === 'ledger' && (
         <DirectiveLedgerTab
-          tasks={tasksQuery.data || []}
+          tasks={ledgerTasks}
           allTasks={allTasksList}
           isLoading={tasksQuery.isLoading}
           filters={filters}

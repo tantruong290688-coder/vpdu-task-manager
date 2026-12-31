@@ -197,6 +197,9 @@ export function useDirectiveTasks(filters = {}) {
           case 'difficulties':
             list = list.filter((t) => isActive(t) && t.difficulties?.trim());
             break;
+          case 'stopped':
+            list = list.filter((t) => ['cancelled', 'replaced'].includes(t.business_status));
+            break;
           case 'closed':
             list = list.filter((t) => t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status));
             break;

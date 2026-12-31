@@ -59,6 +59,7 @@ export default function DirectiveDocumentsTab({
   documents = [],
   proposals = [],
   tasks = [],
+  agencies = [],
   isLoading,
   onChanged,
   onOpenTask,
@@ -137,8 +138,7 @@ export default function DirectiveDocumentsTab({
 
     setUploading(true);
     let uploaded = 0;
-    let tasksCreated = 0;
-    let tasksCompleted = 0;
+    let proposalCount = 0;
     let dupCount = 0;
 
     try {
@@ -177,8 +177,7 @@ export default function DirectiveDocumentsTab({
               extractedText: res.extractedText || '',
               allowAiProcessing: true,
             });
-            tasksCreated += aiRes.autoApplied?.tasksCreated || 0;
-            tasksCompleted += aiRes.autoApplied?.tasksAutoCompleted || 0;
+            proposalCount += aiRes.proposals?.length || 0;
           } catch (aiErr) {
             toast.error(`Đã lưu "${res.document.title}" nhưng AI lỗi: ${aiErr.message}`);
           }
@@ -187,8 +186,7 @@ export default function DirectiveDocumentsTab({
 
       if (uploaded > 0) {
         const parts = [`Đã xử lý ${uploaded} văn bản`];
-        if (tasksCreated > 0) parts.push(`thêm ${tasksCreated} nhiệm vụ mới`);
-        if (tasksCompleted > 0) parts.push(`tự động hoàn thành ${tasksCompleted} nhiệm vụ`);
+        if (proposalCount > 0) parts.push(`${proposalCount} đề xuất chờ xác nhận`);
         if (dupCount > 0) parts.push(`bỏ qua ${dupCount} trùng`);
         toast.success(parts.join(' • '), { duration: 5000 });
       } else if (dupCount > 0) {
@@ -222,11 +220,7 @@ export default function DirectiveDocumentsTab({
       if (res.blocked) {
         toast.error(res.message);
       } else {
-        const created = res.autoApplied?.tasksCreated || 0;
-        const done = res.autoApplied?.tasksAutoCompleted || 0;
-        if (done > 0) toast.success(`AI đối chiếu khớp và đã tự động hoàn thành ${done} nhiệm vụ!`);
-        else if (created > 0) toast.success(`AI đã tự động thêm ${created} nhiệm vụ vào Sổ theo dõi.`);
-        else toast.success(`AI đã phân tích xong (${res.proposals?.length || 0} đề xuất).`);
+        toast.success(`AI đã phân tích xong: ${res.proposals?.length || 0} đề xuất chờ xác nhận.`);
       }
       onChanged?.();
     } catch (err) {
@@ -380,7 +374,7 @@ export default function DirectiveDocumentsTab({
                 )}
               </div>
               <p className="text-[13px] text-blue-900/80 dark:text-blue-200/80 leading-relaxed">
-                Bỏ <strong>văn bản giao nhiệm vụ</strong> vào Drive để tự tạo nhiệm vụ, hoặc bỏ <strong>kế hoạch/văn bản đã xây dựng xong</strong> để hệ thống tự chốt <strong>Hoàn thành</strong>.
+                Bỏ văn bản vào Drive rồi bấm <strong>Đồng bộ</strong>: hệ thống nhận kết quả <strong>Claude đã phân tích</strong>, văn bản còn lại do Gemini đọc. Tất cả chờ Văn phòng <strong>xác nhận</strong> trước khi vào Sổ theo dõi.
               </p>
               {driveCfg?.folder_id && (
                 <p className="text-[12px] text-blue-800/75 dark:text-blue-300/75">
@@ -409,7 +403,7 @@ export default function DirectiveDocumentsTab({
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[13px] font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-60 whitespace-nowrap"
                 >
                   {syncingDrive ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                  Đồng bộ &amp; Tự cập nhật
+                  Đồng bộ
                 </button>
               )}
             </div>
@@ -494,14 +488,14 @@ export default function DirectiveDocumentsTab({
                 className="px-4 py-2 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-[13px] font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-60 shrink-0 whitespace-nowrap"
               >
                 {uploading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                {isSecretSelected ? 'Lưu mục lục' : 'Tải lên & Tự cập nhật'}
+                {isSecretSelected ? 'Lưu mục lục' : 'Tải lên & Phân tích'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Hàng đợi chờ kiểm tra (CHỈ HIỆN khi có mục AI chưa chắc chắn cần Văn phòng xác nhận) */}
+      {/* Hàng đợi chờ xác nhận: mọi kết quả AI (Gemini, Claude) đều qua bước này */}
       {proposals.length > 0 && (
         <div className="bg-amber-50/40 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-800/50 rounded-2xl p-4 sm:p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -511,7 +505,7 @@ export default function DirectiveDocumentsTab({
                 <span>Cần Văn phòng xác nhận ({proposals.length})</span>
               </h3>
               <p className="text-[12.5px] text-slate-600 dark:text-slate-400 mt-0.5">
-                Các mục AI chưa chắc chắn hoàn toàn (hoặc còn thiếu cơ quan/thời hạn) — bạn có thể sửa nhanh hoặc bấm xác nhận.
+                Kết quả AI phân tích. Đối chiếu trích dẫn, sửa cơ quan, thời hạn nếu cần rồi bấm xác nhận để đưa vào Sổ theo dõi.
               </p>
             </div>
             {proposals.filter((p) => p.proposal_type !== 'informational').length >= 2 && (
@@ -527,6 +521,9 @@ export default function DirectiveDocumentsTab({
             )}
           </div>
 
+          <datalist id="directive-agency-names">
+            {agencies.map((a) => <option key={a.id} value={a.name} />)}
+          </datalist>
           <div className="space-y-2.5">
             {(showAllProposals ? proposals : proposals.slice(0, 6)).map((prop) => {
               const isEdit = editingProposalId === prop.id;
@@ -548,6 +545,11 @@ export default function DirectiveDocumentsTab({
                         <span className="text-[12.5px] text-slate-500 dark:text-slate-400 font-medium">
                           {prop.document?.doc_code || prop.document?.title}
                         </span>
+                        {prop.document?.ai_model && (
+                          <span className="text-[11.5px] text-slate-400">
+                            {/^claude/i.test(prop.document.ai_model) ? 'Claude phân tích' : 'Gemini phân tích'}
+                          </span>
+                        )}
                       </div>
                       {!isEdit && (
                         <p className="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 leading-relaxed">
@@ -596,14 +598,25 @@ export default function DirectiveDocumentsTab({
                       <select className={`${inputCls} text-[13px]`} value={pData.issuing_body || 'Ban Thường vụ Đảng ủy'} onChange={(e) => updateDraft('issuing_body', e.target.value)}>
                         {ISSUING_BODIES.map((b) => <option key={b} value={b}>{b}</option>)}
                       </select>
-                      <input className={`${inputCls} text-[13px]`} value={pData.lead_agency_name || ''} onChange={(e) => updateDraft('lead_agency_name', e.target.value)} placeholder="Cơ quan tham mưu" />
+                      <input className={`${inputCls} text-[13px]`} value={pData.lead_agency_name || ''} onChange={(e) => updateDraft('lead_agency_name', e.target.value)} placeholder="Cơ quan tham mưu" list="directive-agency-names" />
                       <input type="date" className={`${inputCls} text-[13px]`} value={pData.due_date || ''} onChange={(e) => updateDraft('due_date', e.target.value)} />
                     </div>
                   ) : (
                     <p className="text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
                       Cơ quan: <span className="font-medium text-slate-800 dark:text-slate-200">{pData.lead_agency_name || prop.target_task?.lead_agency_name || 'Chưa ghi rõ'}</span>
                       {' · '}Hạn: <span className="font-medium text-slate-800 dark:text-slate-200 tabular-nums">{fmtDateVn(pData.due_date || prop.target_task?.due_date)}</span>
+                      {pData.deadline_text ? <span className="text-slate-500"> (văn bản ghi: {pData.deadline_text})</span> : ''}
                       {pData.required_product ? <> · Sản phẩm: <span className="font-medium text-slate-800 dark:text-slate-200">{pData.required_product}</span></> : ''}
+                    </p>
+                  )}
+                  {prop.citation_quote && (
+                    <p className="text-[12.5px] text-slate-600 dark:text-slate-400 leading-relaxed border-l-2 border-slate-300 dark:border-slate-600 pl-2.5">
+                      “{prop.citation_quote}”{prop.citation_location ? ` (${prop.citation_location})` : ''}
+                    </p>
+                  )}
+                  {(pData.clarification_note || (prop.proposal_type === 'informational' && prop.rationale)) && (
+                    <p className="text-[12.5px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                      Lưu ý: {pData.clarification_note || prop.rationale}
                     </p>
                   )}
                 </div>

@@ -1,29 +1,7 @@
 import { callGemini, parseAiJson } from './geminiClient.js';
 import { computeDocumentFingerprint, evaluateDocumentSecurity } from './security.js';
 import { downloadDriveFileAsBase64 } from './gdriveSync.js';
-
-const VALID_DOC_CLASSES = new Set([
-  'new_directive',
-  'reminder_existing',
-  'amendment',
-  'extension',
-  'result_report',
-  'evidence_submission',
-  'cancel_or_replace',
-  'informational',
-]);
-
-const VALID_PROPOSAL_TYPES = new Set([
-  'create_task',
-  'link_reminder',
-  'amend_task',
-  'extend_deadline',
-  'attach_report',
-  'attach_evidence',
-  'cancel_or_replace',
-  'reopen_review',
-  'informational',
-]);
+import { hasStagedClaudeResult, loadAnalysisContext, saveAnalysis } from './analysisStore.js';
 
 /**
  * Quy trình xử lý văn bản đầu vào bằng AI (Mục 5 & 6):
@@ -77,6 +55,30 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
       };
     }
     existingDoc = data;
+  }
+
+  // Văn bản đã có kết quả Claude phân tích sẵn -> nhận vào mục chờ duyệt, không gọi Gemini
+  const isSecretLevel = ['mat', 'toi_mat', 'tuyet_mat'].includes(existingDoc?.security_level);
+  if (!forceReanalyze && !isSecretLevel && hasStagedClaudeResult(existingDoc)) {
+    const saved = await saveAnalysis({
+      db,
+      documentId: existingDoc.id,
+      existingDoc,
+      parsed: existingDoc.ai_result,
+      model: existingDoc.ai_model,
+      profile,
+      context: await loadAnalysisContext(db),
+    });
+    return {
+      status: 'completed',
+      fromCache: false,
+      documentId: existingDoc.id,
+      classification: saved.docClass,
+      metadata: saved.meta,
+      aiResult: existingDoc.ai_result,
+      proposals: saved.proposals,
+      model: existingDoc.ai_model,
+    };
   }
 
   const effectiveSecurityLevel = existingDoc?.security_level || securityLevel;
@@ -275,30 +277,8 @@ export async function analyzeDirectiveDocument({ auth, payload }) {
   // 4. NẠP DANH SÁCH NHIỆM VỤ CHỈ ĐẠO ĐANG THEO DÕI (VÀ TÓM TẮT NHIỆM VỤ ĐÃ ĐÓNG ĐỂ ĐỐI CHIẾU TÁC ĐỘNG)
   // Lưu ý Mục 6: Nhiệm vụ đã kết thúc theo dõi KHÔNG đưa vào hàng đợi phân tích định kỳ,
   // chỉ cung cấp danh sách tối giản để AI phát hiện khi văn bản mới có ảnh hưởng trực tiếp đến kết quả đã xác nhận.
-  const [openTasksRes, closedTasksRes, agenciesRes] = await Promise.all([
-    db
-      .from('directive_tasks')
-      .select('id, task_code, title, content, issuing_body, source_doc_number, lead_agency_name, due_date, required_product, business_status')
-      .eq('tracking_closed', false)
-      .not('business_status', 'in', '("cancelled","replaced")')
-      .order('created_at', { ascending: false })
-      .limit(80),
-    db
-      .from('directive_tasks')
-      .select('id, task_code, title, source_doc_number, lead_agency_name, completed_at')
-      .eq('tracking_closed', true)
-      .order('closed_at', { ascending: false })
-      .limit(40),
-    db
-      .from('directive_agencies')
-      .select('id, code, name, short_name')
-      .eq('is_active', true)
-      .order('sort_order', { ascending: true }),
-  ]);
-
-  const openTasks = openTasksRes.data || [];
-  const closedTasks = closedTasksRes.data || [];
-  const agencies = agenciesRes.data || [];
+  const context = await loadAnalysisContext(db);
+  const { openTasks, closedTasks, agencies } = context;
 
   const prompt = `
 Bạn là chuyên gia phân tích văn bản chỉ đạo của Văn phòng Đảng ủy xã Trà Bồng.
@@ -334,7 +314,9 @@ ${JSON.stringify(closedTasks)}
    - "evidence_submission": Văn bản cung cấp tài liệu minh chứng
    - "cancel_or_replace": Văn bản hủy hoặc thay thế nhiệm vụ
    - "informational": Văn bản chỉ mang tính thông tin, không phát sinh nhiệm vụ
+   LƯU Ý: Văn bản cấp trên giao "các cấp ủy, tổ chức đảng", "đảng ủy các xã, phường, đặc khu" hoặc có tên các đối tượng này trong phần cơ quan thực hiện, tổ chức thực hiện LÀ văn bản giao nhiệm vụ cho Đảng ủy xã -> "new_directive", KHÔNG xếp "informational". Phải đọc đến hết phần Tổ chức thực hiện và phụ lục trước khi kết luận.
 2. TUYỆT ĐỐI KHÔNG suy diễn nội dung, thời hạn, cơ quan chịu trách nhiệm hoặc kết quả không có trong tài liệu. Nếu tài liệu không ghi hạn hoàn thành -> để null.
+   Nếu tài liệu CÓ ghi thời hạn: chép nguyên văn cụm từ thời hạn của chính nhiệm vụ đó vào "deadline_text" (ví dụ "trước ngày 10/4/2030", "trong tháng 8/2030") và ghi "due_date": "trước ngày X" là ngày liền trước ngày X; "trong tháng" hoặc "hết tháng" là ngày cuối tháng; "trong quý", "hết năm" là ngày cuối quý, cuối năm. Thời hạn định kỳ (hằng năm, hằng quý) thì ghi "deadline_text", để "due_date" null.
 3. MỖI đề xuất nhiệm vụ hoặc liên kết PHẢI có trích dẫn nguyên văn ("citation_quote") và vị trí trang/mục/khoản cụ thể ("citation_location") từ tài liệu nguồn.
 4. Đối chiếu với danh sách nhiệm vụ ĐANG THEO DÕI để KHÔNG tạo trùng nhiệm vụ.
    - ĐẶC BIỆT CHÚ Ý: Nếu văn bản đầu vào là Kế hoạch, Chương trình hành động, Báo cáo, Đề án, Tờ trình, Quy chế hoặc văn bản đã được cơ quan tham mưu xây dựng/ban hành để thực hiện một nhiệm vụ ĐANG THEO DÕI -> phân loại "result_report" (hoặc "evidence_submission"), gán đúng "target_directive_task_id" của nhiệm vụ đó, đặt proposal_type = "attach_report" và ghi rõ "is_final_product": true nếu văn bản là sản phẩm hoàn chỉnh đáp ứng yêu cầu nhiệm vụ.
@@ -342,6 +324,8 @@ ${JSON.stringify(closedTasks)}
 5. Nếu văn bản mới liên quan đến nhiệm vụ ĐÃ KẾT THÚC THEO DÕI và làm thay đổi trực tiếp kết quả đã xác nhận -> chỉ tạo đề xuất loại "reopen_review" (KHÔNG tự mở lại).
 6. Mỗi nhiệm vụ mới phải xác định đủ 6 nội dung: căn cứ giao nhiệm vụ (citation), nội dung nhiệm vụ (trọng tâm tham mưu xây dựng kế hoạch/văn bản gì cho BTV/Đảng ủy), cơ quan chủ trì/tham mưu, cơ quan phối hợp, thời hạn thực hiện, sản phẩm/kết quả cần đạt.
    Nếu văn bản KHÔNG ghi rõ cơ quan chủ trì hoặc thời hạn -> để null, liệt kê vào "missing_fields" và ghi "clarification_note" để Văn phòng Đảng ủy tham mưu cấp có thẩm quyền xem xét, chỉ đạo (TUYỆT ĐỐI không tự đoán).
+   Nếu có thể gợi ý cơ quan theo chức năng thì chỉ ghi trong "clarification_note", mở đầu bằng chữ "Gợi ý:"; không điền vào "lead_agency_name" hay "coordinating_agency_names".
+7. Rà soát TỪNG mục, khoản giao việc trong văn bản (kể cả việc giao cho Mặt trận Tổ quốc, các tổ chức chính trị - xã hội, Văn phòng Đảng ủy, chế độ báo cáo định kỳ), không bỏ sót. Các việc cùng cơ quan, cùng thời hạn, cùng sản phẩm thì gộp thành một nhiệm vụ.
 
 === ĐỊNH DẠNG ĐẦU RA (CHỈ TRẢ VỀ JSON THUẦN, KHÔNG MARKDOWN) ===
 {
@@ -371,6 +355,7 @@ ${JSON.stringify(closedTasks)}
         "coordinating_agency_names": ["Cơ quan phối hợp nếu có"],
         "supervising_leader_name": "Lãnh đạo phụ trách theo dõi nếu văn bản ghi, hoặc null",
         "due_date": "YYYY-MM-DD nếu văn bản ghi rõ, hoặc null",
+        "deadline_text": "Cụm từ thời hạn chép nguyên văn từ văn bản, hoặc null",
         "required_product": "Sản phẩm yêu cầu (báo cáo, kế hoạch, đề án...) nếu văn bản ghi, hoặc null",
         "required_indicators": ["Chỉ tiêu cụ thể 1 nếu có"],
         "missing_fields": ["lead_agency | due_date | required_product — các nội dung văn bản KHÔNG ghi rõ"],
@@ -399,125 +384,32 @@ ${JSON.stringify(closedTasks)}
       throw new Error('AI trả về định dạng không hợp lệ. Văn phòng có thể nhập thủ công.');
     }
 
-    const docClass = VALID_DOC_CLASSES.has(parsed.doc_classification)
-      ? parsed.doc_classification
-      : 'informational';
-
-    const rawProposals = Array.isArray(parsed.proposals) ? parsed.proposals : [];
-    const validTaskIds = new Set([...openTasks.map((t) => t.id), ...closedTasks.map((t) => t.id)]);
-    const validAgencyMap = new Map(agencies.map((a) => [a.id, a]));
-
-    // Xóa các proposal pending cũ của document này nếu chạy phân tích lại
-    await db
-      .from('directive_ai_proposals')
-      .delete()
-      .eq('document_id', targetDocId)
-      .eq('status', 'pending');
-
-    const proposalRows = rawProposals.map((p) => {
-      const pType = VALID_PROPOSAL_TYPES.has(p.proposal_type) ? p.proposal_type : 'informational';
-      const targetId = p.target_directive_task_id && validTaskIds.has(p.target_directive_task_id)
-        ? p.target_directive_task_id
-        : null;
-      const pData = p.proposed_data && typeof p.proposed_data === 'object' ? { ...p.proposed_data } : {};
-
-      // Khớp agency_id an toàn
-      if (pData.lead_agency_id && !validAgencyMap.has(pData.lead_agency_id)) {
-        pData.lead_agency_id = null;
-      }
-      if (!pData.lead_agency_id && pData.lead_agency_name) {
-        const lower = String(pData.lead_agency_name).toLowerCase();
-        const found = agencies.find(
-          (a) =>
-            lower.includes(a.name.toLowerCase()) ||
-            (a.short_name && lower.includes(a.short_name.toLowerCase()))
-        );
-        if (found) pData.lead_agency_id = found.id;
-      }
-
-      // Bước 2 (quy trình): ghi nhận nhiệm vụ chưa xác định rõ trách nhiệm hoặc thời hạn để Văn phòng tham mưu
-      if (pType === 'create_task') {
-        const allowed = new Set(['lead_agency', 'due_date', 'required_product']);
-        const missing = new Set(
-          (Array.isArray(pData.missing_fields) ? pData.missing_fields : []).filter((f) => allowed.has(f))
-        );
-        const leadName = String(pData.lead_agency_name || '').trim();
-        if (!leadName || /chưa xác định|không rõ|null/i.test(leadName)) {
-          missing.add('lead_agency');
-          pData.lead_agency_name = null;
-        }
-        if (!pData.due_date || !/^\d{4}-\d{2}-\d{2}$/.test(String(pData.due_date))) {
-          missing.add('due_date');
-          pData.due_date = null;
-        }
-        if (!String(pData.required_product || '').trim()) missing.add('required_product');
-        pData.missing_fields = [...missing];
-        pData.needs_clarification = missing.has('lead_agency') || missing.has('due_date');
-      }
-
-      return {
-        document_id: targetDocId,
-        proposal_type: pType,
-        target_directive_task_id: targetId,
-        proposed_data: pData,
-        citation_quote: p.citation_quote || null,
-        citation_location: p.citation_location || null,
-        confidence: Number.isFinite(Number(p.confidence)) ? Math.min(1, Math.max(0, Number(p.confidence))) : null,
-        rationale: p.rationale || parsed.classification_reason || null,
-        status: 'pending',
-      };
-    });
-
-    let insertedProposals = [];
-    if (proposalRows.length > 0) {
-      const { data: insProps, error: propErr } = await db
-        .from('directive_ai_proposals')
-        .insert(proposalRows)
-        .select('*');
-      if (propErr) console.error('[directive_ai_proposals insert]', propErr.message);
-      insertedProposals = insProps || [];
-    }
-
-    // Cập nhật metadata & lưu kết quả AI vào directive_documents (ghi nhớ để không phân tích lại)
-    const meta = parsed.metadata || {};
-    await db
-      .from('directive_documents')
-      .update({
-        doc_code: existingDoc?.doc_code || meta.doc_code || effectiveDocCode || null,
-        title: existingDoc?.title || meta.title || effectiveTitle,
-        issuing_authority: existingDoc?.issuing_authority || meta.issuing_authority || effectiveAuthority || null,
-        issued_date: existingDoc?.issued_date || (meta.issued_date && /^\d{4}-\d{2}-\d{2}$/.test(meta.issued_date) ? meta.issued_date : null) || effectiveIssuedDate || null,
-        summary: existingDoc?.summary || meta.extracted_summary || summary || null,
-        doc_classification: docClass,
-        ai_status: 'completed',
-        ai_result: parsed,
-        ai_model: model,
-        ai_processed_at: new Date().toISOString(),
-        ai_error: null,
-      })
-      .eq('id', targetDocId);
-
-    // Ghi nhật ký kiểm toán phân tích AI
-    const clarifyCount = proposalRows.filter((r) => r.proposed_data?.needs_clarification).length;
-    await db.from('directive_audit_logs').insert({
-      document_id: targetDocId,
-      actor_id: profile?.id || null,
-      actor_name: profile?.full_name || profile?.email || 'Hệ thống AI tự động',
-      actor_role: profile?.role || 'system',
-      action_type: 'ai_analyze_document',
-      summary: `AI phân tích văn bản "${effectiveTitle}" -> phân loại: ${docClass}, ${insertedProposals.length} đề xuất chờ Văn phòng xác nhận${clarifyCount ? `, ${clarifyCount} nhiệm vụ chưa rõ trách nhiệm/thời hạn cần tham mưu` : ''}`,
-      after_data: { doc_classification: docClass, proposals_count: insertedProposals.length, needs_clarification: clarifyCount, model },
+    const saved = await saveAnalysis({
+      db,
+      documentId: targetDocId,
+      existingDoc,
+      parsed,
+      model,
+      profile,
+      context,
+      fallback: {
+        docCode: effectiveDocCode,
+        title: effectiveTitle,
+        issuingAuthority: effectiveAuthority,
+        issuedDate: effectiveIssuedDate,
+        summary,
+      },
     });
 
     return {
       status: 'completed',
       fromCache: false,
       documentId: targetDocId,
-      classification: docClass,
+      classification: saved.docClass,
       classificationReason: parsed.classification_reason || '',
-      metadata: meta,
+      metadata: saved.meta,
       aiResult: parsed,
-      proposals: insertedProposals,
+      proposals: saved.proposals,
       model,
     };
   } catch (error) {

@@ -31,7 +31,6 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
     folder_name: '',
     auto_sync: true,
     auto_analyze_non_secret: true,
-    auto_complete_on_output: true,
     last_synced_at: null,
   });
   const [savingDrive, setSavingDrive] = useState(false);
@@ -183,7 +182,7 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
               {savingDrive ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Lưu cấu hình Drive
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
             <label className="flex items-start gap-2 text-[12px] cursor-pointer p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
               <input
                 type="checkbox"
@@ -204,20 +203,8 @@ export default function DirectiveAgenciesTab({ agencies = [], profiles = [], onC
                 className="mt-0.5 w-4 h-4 rounded text-blue-600"
               />
               <span>
-                <strong>AI tự đọc &amp; cập nhật nhiệm vụ</strong>
-                <span className="block text-[11px] text-slate-500">Chỉ áp dụng văn bản không mật; tự ghi nhận vào Sổ theo dõi.</span>
-              </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12px] cursor-pointer p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50">
-              <input
-                type="checkbox"
-                checked={driveCfg.auto_complete_on_output !== false}
-                onChange={(e) => setDriveCfg({ ...driveCfg, auto_complete_on_output: e.target.checked })}
-                className="mt-0.5 w-4 h-4 rounded text-emerald-600"
-              />
-              <span>
-                <strong>Tự chốt "Hoàn thành" khi có văn bản xong</strong>
-                <span className="block text-[11px] text-slate-500">Khi bỏ kế hoạch/văn bản đã xây dựng vào Drive, tự đối chiếu &amp; hoàn thành luôn.</span>
+                <strong>Tự động phân tích bằng Gemini</strong>
+                <span className="block text-[11px] text-slate-500">Chỉ áp dụng văn bản không mật; kết quả vào mục chờ Văn phòng xác nhận. Tắt mục này nếu chỉ dùng kết quả Claude phân tích.</span>
               </span>
             </label>
           </div>

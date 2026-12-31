@@ -96,8 +96,9 @@ export default function Directives() {
         toast(res.message, { icon: '⚙️', duration: 5000 });
         setShowSettings(true);
       } else {
-        toast.success(res.message, { duration: 5000 });
+        toast.success(res.message, { duration: 7000 });
         invalidateAll();
+        if (res.proposalsPending > 0) handleTabChange('documents');
       }
     } catch (err) {
       toast.error(err.message || 'Không thể đồng bộ Google Drive');
@@ -192,7 +193,7 @@ export default function Directives() {
                 Theo dõi tham mưu kế hoạch, nhiệm vụ BTV Đảng ủy
               </h1>
               <p className="text-[13px] text-red-50/90 mt-0.5 leading-relaxed">
-                Bỏ văn bản giao nhiệm vụ hoặc kế hoạch đã xây dựng vào thư mục Google Drive — hệ thống tự cập nhật và tự chốt hoàn thành.
+                Bỏ văn bản giao nhiệm vụ hoặc kế hoạch đã xây dựng vào thư mục Google Drive — AI phân tích, Văn phòng xác nhận rồi mới vào Sổ theo dõi.
               </p>
             </div>
           </div>
@@ -299,6 +300,7 @@ export default function Directives() {
           documents={documentsQuery.data || []}
           proposals={proposalsQuery.data || []}
           tasks={allTasksList}
+          agencies={agenciesQuery.data || []}
           isLoading={documentsQuery.isLoading}
           onChanged={invalidateAll}
           onOpenTask={handleOpenDetail}

@@ -529,8 +529,23 @@ export async function syncLinkedInternalTaskContent({ directiveTask, internalTas
 }
 
 // ── 4. XÁC NHẬN ĐỀ XUẤT AI (MỤC 5 & 6) ───────────────────────────
+// Gắn mã cơ quan theo đúng tên người duyệt đã xác nhận, để nhiệm vụ vào được phần theo dõi, nhắc việc của cơ quan
+async function resolveLeadAgencyId(name) {
+  const wanted = String(name || '').normalize('NFC').trim().toLowerCase();
+  if (!wanted) return null;
+  const { data: agencies } = await supabase.from('directive_agencies').select('id, name, short_name').eq('is_active', true);
+  const norm = (v) => String(v || '').normalize('NFC').trim().toLowerCase();
+  const list = agencies || [];
+  const exact = list.find((a) => norm(a.name) === wanted || norm(a.short_name) === wanted);
+  const partial = list.find((a) => wanted.includes(norm(a.name)) || (a.short_name && wanted.includes(norm(a.short_name))));
+  return (exact || partial)?.id || null;
+}
+
 export async function confirmAiProposal({ proposal, editedData = null, profile }) {
-  const data = editedData || proposal.proposed_data || {};
+  const data = { ...(editedData || proposal.proposed_data || {}) };
+  if (['create_task', 'amend_task'].includes(proposal.proposal_type)) {
+    data.lead_agency_id = await resolveLeadAgencyId(data.lead_agency_name);
+  }
   let appliedTaskId = proposal.target_directive_task_id || null;
 
   if (proposal.proposal_type === 'create_task') {
@@ -583,7 +598,10 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
     if (data.content) patch.content = data.content;
     if (data.due_date) patch.due_date = data.due_date;
     if (data.required_product) patch.required_product = data.required_product;
-    if (data.lead_agency_name) patch.lead_agency_name = data.lead_agency_name;
+    if (data.lead_agency_name) {
+      patch.lead_agency_name = data.lead_agency_name;
+      patch.lead_agency_id = data.lead_agency_id;
+    }
     if (Object.keys(patch).length > 0) await updateDirectiveTask(appliedTaskId, patch);
   } else if (proposal.proposal_type === 'link_reminder' && appliedTaskId) {
     await updateDirectiveTask(appliedTaskId, {

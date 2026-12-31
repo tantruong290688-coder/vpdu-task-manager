@@ -35,6 +35,8 @@ export function isReasoningGeminiModel(modelName) {
 }
 
 const ATTEMPT_TIMEOUT_MS = 90_000;
+// Sau thời gian này không thử thêm mô hình khác, để kịp ghi nhận lỗi trước khi máy chủ ngắt lượt chạy
+const TOTAL_BUDGET_MS = 100_000;
 
 function parseEnvModels(raw) {
   if (!raw || typeof raw !== 'string') return [];
@@ -99,7 +101,9 @@ export async function callGemini({
   let lastError = null;
   const genAI = new GoogleGenerativeAI(apiKey);
 
+  const startedAt = Date.now();
   for (const modelName of candidateModels) {
+    if (lastError && Date.now() - startedAt > TOTAL_BUDGET_MS) break;
     try {
       const isReasoning = REASONING_MODELS.has(modelName);
       const generationConfig = {};

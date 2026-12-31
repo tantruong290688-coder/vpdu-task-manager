@@ -6,7 +6,7 @@ import { compareDirectiveReport, draftUrgeDocument } from '../server/directives/
 import { runSharedAiAssistant } from '../server/directives/sharedAssistant.js';
 import { generateExecutiveReport } from '../server/directives/executiveReports.js';
 import { syncGoogleDriveSourceFolder } from '../server/directives/gdriveSync.js';
-import { runDriveAutoPipeline, autoApplyDocumentProposals } from '../server/directives/autoPipeline.js';
+import { runDriveAutoPipeline } from '../server/directives/autoPipeline.js';
 import { runDirectiveMonitor } from '../server/directives/cronMonitor.js';
 import { getGeminiModelList, isReasoningGeminiModel } from '../server/directives/geminiClient.js';
 
@@ -69,23 +69,7 @@ export default async function handler(req, res) {
           return res.status(403).json({ error: 'Tài khoản chỉ xem không có quyền chạy phân tích văn bản đầu vào.' });
         }
         const data = await analyzeDirectiveDocument({ auth, payload });
-        let autoApplied = null;
-        if (payload?.autoApply !== false && data?.documentId && Array.isArray(data?.proposals) && data.proposals.length > 0 && !data.blocked && !data.isDuplicate) {
-          const { data: driveRow } = await auth.db
-            .from('directive_system_settings')
-            .select('value')
-            .eq('key', 'gdrive_source')
-            .maybeSingle();
-          const autoCompleteOnOutput = driveRow?.value?.auto_complete_on_output !== false;
-          autoApplied = await autoApplyDocumentProposals({
-            db: auth.db,
-            documentId: data.documentId,
-            proposals: data.proposals,
-            autoCompleteOnOutput,
-            actorProfile: auth.profile,
-          });
-        }
-        return res.status(200).json({ success: true, ...data, autoApplied });
+        return res.status(200).json({ success: true, ...data });
       }
 
       if (requestedAction === 'directive_compare_report') {

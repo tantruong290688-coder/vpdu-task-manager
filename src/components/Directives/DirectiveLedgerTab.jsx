@@ -124,7 +124,8 @@ export default function DirectiveLedgerTab({
     const isActive = (t) => !isClosed(t) && !['cancelled', 'replaced'].includes(t.business_status);
 
     return {
-      all: allTasks.length,
+      all: allTasks.filter((t) => isClosed(t) || isActive(t)).length,
+      stopped: allTasks.filter((t) => !isClosed(t) && !isActive(t)).length,
       active: allTasks.filter(isActive).length,
       overdue: allTasks.filter((t) => isActive(t) && t.due_date && t.due_date < todayVn).length,
       dueSoon: allTasks.filter((t) => isActive(t) && t.due_date && t.due_date >= todayVn && t.due_date <= in2d).length,
@@ -162,6 +163,7 @@ export default function DirectiveLedgerTab({
     { id: 'overdue', label: 'Quá hạn', count: counts.overdue, danger: counts.overdue > 0 },
     { id: 'due_soon', label: 'Sắp hạn (≤2N)', count: counts.dueSoon, warn: counts.dueSoon > 0 },
     { id: 'closed', label: 'Đã hoàn thành', count: counts.closed, success: true },
+    ...(counts.stopped > 0 ? [{ id: 'stopped', label: 'Dừng theo dõi', count: counts.stopped }] : []),
   ];
 
   const handleCopyBriefingZalo = async () => {

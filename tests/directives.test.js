@@ -1,13 +1,14 @@
 // Kiểm thử bằng DỮ LIỆU MẪU, không dùng văn bản thật.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDeadlinePhrase, resolveDueDate } from '../server/directives/dueDate.js';
+import { parseDeadlinePhrase, resolveDueDate, suggestDueDate } from '../server/directives/dueDate.js';
 import {
   buildProposalRows,
   cleanDocCode,
   hasStagedClaudeResult,
   importStagedClaudeResults,
 } from '../server/directives/analysisStore.js';
+import { extractDocCodes, findImplementedTask, implementedCodes } from '../src/lib/directiveMatching.js';
 import { requeueStuckDocuments, runDriveAutoPipeline } from '../server/directives/autoPipeline.js';
 
 test('quy đổi cụm từ thời hạn', () => {
@@ -105,6 +106,7 @@ function fakeDb(tables) {
       lt(k, v) { filters.push((r) => r[k] < v); return api; },
       ilike(k, v) { const p = v.replace('%', '').toLowerCase(); filters.push((r) => String(r[k] || '').toLowerCase().startsWith(p)); return api; },
       not(k, _o, v) { const set = v.replace(/[()"]/g, '').split(','); filters.push((r) => !set.includes(r[k])); return api; },
+      or() { return api; },
       order() { return api; },
       limit(n) { max = n; return api; },
       maybeSingle() { single = true; return api; },
@@ -117,10 +119,10 @@ function fakeDb(tables) {
         } else {
           out = rows.filter((r) => filters.every((f) => f(r)));
           if (op === 'update') out.forEach((r) => Object.assign(r, arg));
-          if (op === 'delete') tables[name] = rows.filter((r) => !out.includes(r));
+          if (op === 'delete') rows.splice(0, rows.length, ...rows.filter((r) => !out.includes(r)));
         }
         const count = out.length;
-        out = out.slice(0, max);
+        out = out.slice(0, max).map((r) => ({ ...r }));
         return Promise.resolve({ data: single ? out[0] || null : out, error: null, count: counting ? count : null }).then(ok, bad);
       },
     };
@@ -173,6 +175,14 @@ test('nhận kết quả Claude vào mục chờ duyệt, chạy lại không nh
   assert.equal(db.tables.directive_ai_proposals.length, 2);
 });
 
+test('hai người bấm Đồng bộ cùng lúc không làm mất đề xuất', async () => {
+  const ids = ['d1', 'd2', 'd3', 'd4', 'd5'];
+  const db = fakeDb({ directive_documents: ids.map((id) => sampleDoc({ id })) });
+  const res = await Promise.all([importStagedClaudeResults({ db }), importStagedClaudeResults({ db })]);
+  assert.equal(res[0].imported + res[1].imported, 5);
+  assert.deepEqual(db.tables.directive_ai_proposals.map((p) => p.document_id).sort(), ids);
+});
+
 test('bấm Đồng bộ khi đã tắt Gemini vẫn nhận kết quả Claude', async () => {
   const db = fakeDb({
     directive_documents: [sampleDoc()],
@@ -196,4 +206,47 @@ test('văn bản bị dừng giữa chừng được đưa lại hàng chờ', a
   assert.equal(await requeueStuckDocuments(db, now), 1);
   assert.deepEqual(db.tables.directive_documents.map((d) => d.ai_status), ['pending', 'processing', 'completed']);
   assert.equal(hasStagedClaudeResult({ ai_status: 'completed', ai_model: 'claude', ai_result: { proposals: [] } }), false);
+});
+
+test('phân biệt cơ quan, thời hạn văn bản ghi với đề xuất', () => {
+  const now = Date.parse('2030-01-01T20:00:00Z'); // 03 giờ ngày 02/01/2030 giờ Việt Nam
+  assert.equal(suggestDueDate(now), '2030-01-17');
+  const row = (proposed_data) =>
+    buildProposalRows({ parsed: { proposals: [{ proposal_type: 'create_task', proposed_data }] }, documentId: 'd1', agencies: AG, now })[0].proposed_data;
+
+  const none = row({ title: 'mẫu', lead_agency_name: 'Cơ quan mẫu A', lead_agency_basis: 'de_xuat' });
+  assert.deepEqual([none.due_date, none.due_basis, none.lead_agency_basis], ['2030-01-17', 'de_xuat', 'de_xuat']);
+  assert.ok(none.missing_fields.includes('due_date'));
+
+  const written = row({ title: 'mẫu', lead_agency_name: 'Cơ quan mẫu A', deadline_text: 'trong tháng 9/2029' });
+  assert.deepEqual([written.due_date, written.due_basis, written.lead_agency_basis], ['2029-09-30', 'van_ban', 'van_ban']);
+
+  // Ngày do mô hình tự ghi, không có cụm từ thời hạn làm căn cứ, thì chỉ là đề xuất
+  assert.equal(row({ title: 'mẫu', lead_agency_name: 'Cơ quan mẫu A', due_date: '2030-02-01' }).due_basis, 'de_xuat');
+  assert.equal(row({ title: 'mẫu', product_document: { doc_code: '05-KH/ĐU' } }).due_date, null);
+});
+
+test('văn bản đã ban hành khớp đúng việc tham mưu theo số hiệu văn bản cấp trên', () => {
+  assert.deepEqual(extractDocCodes('Chương trình số 41- CTr/TU, 05-NQ/TU và 5-NQ/TU'), ['41-CTR/TU', '5-NQ/TU']);
+  const tasks = [
+    { id: 't1', source_doc_number: '901-NQ/TU', title: 'Tham mưu ban hành kế hoạch thực hiện Nghị quyết số 901-NQ/TU', business_status: 'assigned' },
+    { id: 't2', source_doc_number: '901-NQ/TW', title: 'Tham mưu ban hành kế hoạch', business_status: 'assigned' },
+    { id: 't3', source_doc_number: '902-KH/TU', title: 'Tham mưu ban hành kế hoạch', business_status: 'closed' },
+    { id: 't4', source_doc_number: '77-CV/ĐU', title: 'Tham mưu kế hoạch thực hiện Nghị quyết số 903-NQ/TW', business_status: 'assigned' },
+    { id: 't5', source_doc_number: '901-NQ/TU', title: 'Phổ biến Nghị quyết số 901-NQ/TU đến chi bộ', business_status: 'assigned' },
+  ];
+  assert.equal(findImplementedTask(['901-NQ/TU'], tasks)?.id, 't1');
+  assert.equal(findImplementedTask(['903-NQ/TW'], tasks)?.id, 't4');
+  assert.equal(findImplementedTask(['902-KH/TU'], tasks), null);
+  assert.equal(findImplementedTask(['901-NQ/TU', '901-NQ/TW'], tasks), null);
+  assert.equal(findImplementedTask([], tasks), null);
+  assert.deepEqual(implementedCodes({ docTitle: 'Kế hoạch 05-KH/ĐU thực hiện 901-NQ/TU', docCode: '05-KH/ĐU' }), ['901-NQ/TU']);
+
+  const [row] = buildProposalRows({
+    parsed: { metadata: { doc_code: '05-KH/ĐU', title: 'Kế hoạch thực hiện Nghị quyết số 901-NQ/TU' }, proposals: [{ proposal_type: 'attach_report', proposed_data: { is_final_product: true } }] },
+    documentId: 'd9',
+    openTasks: tasks,
+  });
+  assert.equal(row.target_directive_task_id, 't1');
+  assert.equal(row.status, 'pending');
 });

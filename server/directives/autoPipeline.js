@@ -93,10 +93,16 @@ export async function runDriveAutoPipeline({ auth, payload = {} }) {
   const autoAnalyze = payload.forceAutoAnalyze === true || cfg.auto_analyze_non_secret !== false;
 
   if (!autoAnalyze) {
-    return {
-      ...base,
-      message: `${syncResult.message}${claudePart ? ` Đã ${claudePart}, chờ Văn phòng xác nhận.` : ''} (Đang tắt tự động phân tích bằng Gemini trong Cài đặt.)`,
-    };
+    const { count: waiting } = await db
+      .from('directive_documents')
+      .select('id', { count: 'exact', head: true })
+      .eq('source_type', 'gdrive')
+      .eq('ai_status', 'pending')
+      .eq('is_deleted', false);
+    const parts = [syncResult.message];
+    if (claudePart) parts.push(`Đã ${claudePart}, chờ Văn phòng xác nhận.`);
+    if (waiting > 0) parts.push(`Còn ${waiting} văn bản chờ Claude đọc.`);
+    return { ...base, remainingPending: waiting || 0, message: parts.join(' ') };
   }
 
   await requeueStuckDocuments(db);
@@ -107,6 +113,9 @@ export async function runDriveAutoPipeline({ auth, payload = {} }) {
     .select('id, title, security_level')
     .eq('source_type', 'gdrive')
     .eq('ai_status', 'pending')
+    .eq('is_deleted', false)
+    // Văn bản đã có kết quả Claude thì để lượt sau nhận, không cho Gemini ghi đè
+    .or('ai_model.is.null,ai_model.not.ilike.claude%')
     .not('security_level', 'in', '("mat","toi_mat","tuyet_mat")')
     .order('created_at', { ascending: true })
     .limit(maxAnalyze);
@@ -139,7 +148,8 @@ export async function runDriveAutoPipeline({ auth, payload = {} }) {
     .from('directive_documents')
     .select('id', { count: 'exact', head: true })
     .eq('source_type', 'gdrive')
-    .eq('ai_status', 'pending');
+    .eq('ai_status', 'pending')
+    .eq('is_deleted', false);
 
   const summaryParts = [];
   if (syncResult.synced > 0) summaryParts.push(`thêm ${syncResult.synced} tệp mới`);

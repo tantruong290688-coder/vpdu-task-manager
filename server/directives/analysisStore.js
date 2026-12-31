@@ -1,4 +1,5 @@
-import { isIsoDate, resolveDueDate } from './dueDate.js';
+import { isIsoDate, parseDeadlinePhrase, resolveDueDate, suggestDueDate } from './dueDate.js';
+import { findImplementedTask, implementedCodes } from '../../src/lib/directiveMatching.js';
 
 export const VALID_DOC_CLASSES = new Set([
   'new_directive',
@@ -34,13 +35,21 @@ export function cleanDocCode(value) {
  * Chuẩn hóa kết quả phân tích (của Gemini hoặc Claude) thành các đề xuất CHỜ DUYỆT.
  * Hàm thuần, không ghi dữ liệu.
  */
-export function buildProposalRows({ parsed, documentId, agencies = [], validTaskIds = new Set() }) {
+export function buildProposalRows({
+  parsed,
+  documentId,
+  agencies = [],
+  validTaskIds = new Set(),
+  openTasks = [],
+  docCode = '',
+  now = Date.now(),
+}) {
   const agencyMap = new Map(agencies.map((a) => [a.id, a]));
   const rawProposals = Array.isArray(parsed?.proposals) ? parsed.proposals : [];
 
   const rows = rawProposals.map((p) => {
     const pType = VALID_PROPOSAL_TYPES.has(p.proposal_type) ? p.proposal_type : 'informational';
-    const targetId = validTaskIds.has(p.target_directive_task_id) ? p.target_directive_task_id : null;
+    let targetId = validTaskIds.has(p.target_directive_task_id) ? p.target_directive_task_id : null;
     const pData = p.proposed_data && typeof p.proposed_data === 'object' ? { ...p.proposed_data } : {};
 
     // Khớp agency_id an toàn
@@ -81,7 +90,27 @@ export function buildProposalRows({ parsed, documentId, agencies = [], validTask
       else missing.add('due_date');
       if (!String(pData.required_product || '').trim()) missing.add('required_product');
       pData.missing_fields = [...missing];
-      pData.needs_clarification = missing.has('lead_agency') || missing.has('due_date');
+
+      // Phân biệt rõ điều văn bản ghi với điều hệ thống đề xuất, để người duyệt biết mà quyết định
+      if (pData.lead_agency_name) {
+        pData.lead_agency_basis = pData.lead_agency_basis === 'de_xuat' ? 'de_xuat' : 'van_ban';
+      }
+      // Văn bản cụ thể hóa đã ban hành rồi thì không cần đề xuất hạn nữa
+      if (!pData.due_date && !pData.product_document?.doc_code) pData.due_date = suggestDueDate(now);
+      if (pData.due_date) pData.due_basis = parseDeadlinePhrase(pData.deadline_text) ? 'van_ban' : 'de_xuat';
+      pData.needs_clarification = missing.has('lead_agency');
+    }
+
+    // Văn bản của Ban Thường vụ đã ban hành: tìm việc tham mưu tương ứng theo số hiệu văn bản cấp trên
+    if (pType === 'attach_report' && !targetId) {
+      const codes = implementedCodes({
+        proposedData: pData,
+        quote: p.citation_quote,
+        docTitle: parsed?.metadata?.title,
+        docCode: docCode || parsed?.metadata?.doc_code,
+      });
+      pData.implements_doc_codes = codes;
+      targetId = findImplementedTask(codes, openTasks)?.id || null;
     }
 
     const confidence = p.confidence == null ? NaN : Number(p.confidence);
@@ -164,6 +193,8 @@ export async function saveAnalysis({
     documentId,
     agencies: context.agencies,
     validTaskIds: new Set([...context.openTasks, ...context.closedTasks].map((t) => t.id)),
+    openTasks: context.openTasks,
+    docCode: existingDoc?.doc_code || fallback.docCode || '',
   });
 
   // Thêm đề xuất mới trước, chỉ xóa đề xuất chờ duyệt cũ khi đã lưu thành công
@@ -205,7 +236,7 @@ export async function saveAnalysis({
     actor_name: profile?.full_name || profile?.email || 'Hệ thống AI tự động',
     actor_role: profile?.role || 'system',
     action_type: 'ai_analyze_document',
-    summary: `AI phân tích văn bản "${existingDoc?.title || meta.title || fallback.title}" -> phân loại: ${docClass}, ${proposals.length} đề xuất chờ Văn phòng xác nhận${clarifyCount ? `, ${clarifyCount} nhiệm vụ chưa rõ trách nhiệm/thời hạn cần tham mưu` : ''}`,
+    summary: `AI phân tích văn bản "${existingDoc?.title || meta.title || fallback.title}" -> phân loại: ${docClass}, ${proposals.length} đề xuất chờ Văn phòng xác nhận${clarifyCount ? `, ${clarifyCount} việc chưa rõ cơ quan tham mưu` : ''}`,
     after_data: { doc_classification: docClass, proposals_count: proposals.length, needs_clarification: clarifyCount, model },
   });
 
@@ -250,6 +281,15 @@ export async function importStagedClaudeResults({ db, profile = null }) {
   for (const doc of staged) {
     try {
       if (!hasStagedClaudeResult(doc)) throw new Error('kết quả Claude không đúng cấu trúc');
+      // Giữ chỗ trước khi ghi: hai người bấm đồng bộ cùng lúc thì mỗi văn bản chỉ một lượt được nhận
+      const { data: claimed, error: claimErr } = await db
+        .from('directive_documents')
+        .update({ ai_status: 'processing' })
+        .eq('id', doc.id)
+        .eq('ai_status', 'pending')
+        .select('id');
+      if (claimErr) throw new Error('không giữ chỗ được văn bản: ' + claimErr.message);
+      if (!claimed?.length) continue;
       const saved = await saveAnalysis({
         db,
         documentId: doc.id,

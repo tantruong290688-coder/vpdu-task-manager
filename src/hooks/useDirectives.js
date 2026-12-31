@@ -197,6 +197,9 @@ export function useDirectiveTasks(filters = {}) {
           case 'difficulties':
             list = list.filter((t) => isActive(t) && t.difficulties?.trim());
             break;
+          case 'stopped':
+            list = list.filter((t) => ['cancelled', 'replaced'].includes(t.business_status));
+            break;
           case 'closed':
             list = list.filter((t) => t.tracking_closed || ['completed_verified', 'closed'].includes(t.business_status));
             break;
@@ -262,7 +265,7 @@ export function useDirectiveProposals(status = 'pending') {
         .select(`
           *,
           document:directive_documents!directive_ai_proposals_document_id_fkey(id, doc_code, title, issued_date, category, ai_model),
-          target_task:directive_tasks!directive_ai_proposals_target_directive_task_id_fkey(id, task_code, title, lead_agency_name, due_date, tracking_closed)
+          target_task:directive_tasks!directive_ai_proposals_target_directive_task_id_fkey(id, task_code, title, source_doc_number, lead_agency_name, due_date, tracking_closed)
         `)
         .order('created_at', { ascending: false })
         .limit(100);

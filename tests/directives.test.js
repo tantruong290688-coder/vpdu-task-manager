@@ -105,6 +105,7 @@ function fakeDb(tables) {
       lt(k, v) { filters.push((r) => r[k] < v); return api; },
       ilike(k, v) { const p = v.replace('%', '').toLowerCase(); filters.push((r) => String(r[k] || '').toLowerCase().startsWith(p)); return api; },
       not(k, _o, v) { const set = v.replace(/[()"]/g, '').split(','); filters.push((r) => !set.includes(r[k])); return api; },
+      or() { return api; },
       order() { return api; },
       limit(n) { max = n; return api; },
       maybeSingle() { single = true; return api; },
@@ -117,10 +118,10 @@ function fakeDb(tables) {
         } else {
           out = rows.filter((r) => filters.every((f) => f(r)));
           if (op === 'update') out.forEach((r) => Object.assign(r, arg));
-          if (op === 'delete') tables[name] = rows.filter((r) => !out.includes(r));
+          if (op === 'delete') rows.splice(0, rows.length, ...rows.filter((r) => !out.includes(r)));
         }
         const count = out.length;
-        out = out.slice(0, max);
+        out = out.slice(0, max).map((r) => ({ ...r }));
         return Promise.resolve({ data: single ? out[0] || null : out, error: null, count: counting ? count : null }).then(ok, bad);
       },
     };
@@ -171,6 +172,14 @@ test('nhận kết quả Claude vào mục chờ duyệt, chạy lại không nh
   const second = await importStagedClaudeResults({ db });
   assert.equal(second.imported, 0);
   assert.equal(db.tables.directive_ai_proposals.length, 2);
+});
+
+test('hai người bấm Đồng bộ cùng lúc không làm mất đề xuất', async () => {
+  const ids = ['d1', 'd2', 'd3', 'd4', 'd5'];
+  const db = fakeDb({ directive_documents: ids.map((id) => sampleDoc({ id })) });
+  const res = await Promise.all([importStagedClaudeResults({ db }), importStagedClaudeResults({ db })]);
+  assert.equal(res[0].imported + res[1].imported, 5);
+  assert.deepEqual(db.tables.directive_ai_proposals.map((p) => p.document_id).sort(), ids);
 });
 
 test('bấm Đồng bộ khi đã tắt Gemini vẫn nhận kết quả Claude', async () => {

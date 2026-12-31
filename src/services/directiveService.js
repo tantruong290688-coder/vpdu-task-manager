@@ -557,13 +557,16 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
 
     const missingLead = !String(data.lead_agency_name || '').trim() || /chưa xác định/i.test(String(data.lead_agency_name || ''));
     const missingDue = !data.due_date;
-    const needsClarify = Boolean(data.needs_clarification) || missingLead || missingDue;
     const clarifyParts = [];
     if (missingLead) clarifyParts.push('chưa rõ cơ quan chủ trì');
     if (missingDue) clarifyParts.push('chưa rõ thời hạn hoàn thành');
-    const clarifyLine = needsClarify
-      ? `[Cần tham mưu làm rõ: ${clarifyParts.join(', ')}] ${data.clarification_note || 'Đề nghị Văn phòng Đảng ủy tham mưu cấp có thẩm quyền xem xét, chỉ đạo cụ thể.'}`
-      : null;
+    // Đủ cơ quan, thời hạn thì vẫn giữ lưu ý của lượt phân tích (quá hạn của tỉnh, đã có sản phẩm...)
+    const clarifyLine =
+      clarifyParts.length > 0
+        ? `[Cần tham mưu làm rõ: ${clarifyParts.join(', ')}] ${data.clarification_note || 'Đề nghị Văn phòng Đảng ủy tham mưu cấp có thẩm quyền xem xét, chỉ đạo cụ thể.'}`
+        : data.clarification_note
+          ? `Lưu ý khi phân tích văn bản: ${data.clarification_note}`
+          : null;
 
     const created = await createDirectiveTask(
       {

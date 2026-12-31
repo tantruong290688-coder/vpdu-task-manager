@@ -250,6 +250,15 @@ export async function importStagedClaudeResults({ db, profile = null }) {
   for (const doc of staged) {
     try {
       if (!hasStagedClaudeResult(doc)) throw new Error('kết quả Claude không đúng cấu trúc');
+      // Giữ chỗ trước khi ghi: hai người bấm đồng bộ cùng lúc thì mỗi văn bản chỉ một lượt được nhận
+      const { data: claimed, error: claimErr } = await db
+        .from('directive_documents')
+        .update({ ai_status: 'processing' })
+        .eq('id', doc.id)
+        .eq('ai_status', 'pending')
+        .select('id');
+      if (claimErr) throw new Error('không giữ chỗ được văn bản: ' + claimErr.message);
+      if (!claimed?.length) continue;
       const saved = await saveAnalysis({
         db,
         documentId: doc.id,

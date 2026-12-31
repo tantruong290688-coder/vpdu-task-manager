@@ -108,3 +108,11 @@ export function resolveDueDate({ deadlineText = '', dueDate = null, quote = '' }
   }
   return { dueDate: isIsoDate(dueDate) ? dueDate : null, deadlineText: phrase || null };
 }
+
+/** Số ngày dùng để đề xuất thời hạn khi văn bản không ghi. */
+export const SUGGESTED_DUE_DAYS = 15;
+
+/** Hạn ĐỀ XUẤT (không phải hạn của văn bản): 15 ngày kể từ ngày đưa vào theo dõi, tính theo giờ Việt Nam. */
+export function suggestDueDate(now = Date.now()) {
+  return new Date(now + 7 * 3600 * 1000 + SUGGESTED_DUE_DAYS * 86400 * 1000).toISOString().slice(0, 10);
+}

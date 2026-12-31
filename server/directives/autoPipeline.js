@@ -93,10 +93,16 @@ export async function runDriveAutoPipeline({ auth, payload = {} }) {
   const autoAnalyze = payload.forceAutoAnalyze === true || cfg.auto_analyze_non_secret !== false;
 
   if (!autoAnalyze) {
-    return {
-      ...base,
-      message: `${syncResult.message}${claudePart ? ` Đã ${claudePart}, chờ Văn phòng xác nhận.` : ''} (Đang tắt tự động phân tích bằng Gemini trong Cài đặt.)`,
-    };
+    const { count: waiting } = await db
+      .from('directive_documents')
+      .select('id', { count: 'exact', head: true })
+      .eq('source_type', 'gdrive')
+      .eq('ai_status', 'pending')
+      .eq('is_deleted', false);
+    const parts = [syncResult.message];
+    if (claudePart) parts.push(`Đã ${claudePart}, chờ Văn phòng xác nhận.`);
+    if (waiting > 0) parts.push(`Còn ${waiting} văn bản chờ Claude đọc.`);
+    return { ...base, remainingPending: waiting || 0, message: parts.join(' ') };
   }
 
   await requeueStuckDocuments(db);

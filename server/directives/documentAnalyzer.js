@@ -315,17 +315,22 @@ ${JSON.stringify(closedTasks)}
    - "cancel_or_replace": Văn bản hủy hoặc thay thế nhiệm vụ
    - "informational": Văn bản chỉ mang tính thông tin, không phát sinh nhiệm vụ
    LƯU Ý: Văn bản cấp trên giao "các cấp ủy, tổ chức đảng", "đảng ủy các xã, phường, đặc khu" hoặc có tên các đối tượng này trong phần cơ quan thực hiện, tổ chức thực hiện LÀ văn bản giao nhiệm vụ cho Đảng ủy xã -> "new_directive", KHÔNG xếp "informational". Phải đọc đến hết phần Tổ chức thực hiện và phụ lục trước khi kết luận.
-2. TUYỆT ĐỐI KHÔNG suy diễn nội dung, thời hạn, cơ quan chịu trách nhiệm hoặc kết quả không có trong tài liệu. Nếu tài liệu không ghi hạn hoàn thành -> để null.
+2. TUYỆT ĐỐI KHÔNG suy diễn nội dung, thời hạn, cơ quan chịu trách nhiệm hoặc kết quả không có trong tài liệu (riêng cơ quan tham mưu được đề xuất theo quy tắc 7). Nếu tài liệu không ghi hạn hoàn thành -> để null.
    Nếu tài liệu CÓ ghi thời hạn: chép nguyên văn cụm từ thời hạn của chính nhiệm vụ đó vào "deadline_text" (ví dụ "trước ngày 10/4/2030", "trong tháng 8/2030") và ghi "due_date": "trước ngày X" là ngày liền trước ngày X; "trong tháng" hoặc "hết tháng" là ngày cuối tháng; "trong quý", "hết năm" là ngày cuối quý, cuối năm. Thời hạn định kỳ (hằng năm, hằng quý) thì ghi "deadline_text", để "due_date" null.
 3. MỖI đề xuất nhiệm vụ hoặc liên kết PHẢI có trích dẫn nguyên văn ("citation_quote") và vị trí trang/mục/khoản cụ thể ("citation_location") từ tài liệu nguồn.
-4. Đối chiếu với danh sách nhiệm vụ ĐANG THEO DÕI để KHÔNG tạo trùng nhiệm vụ.
-   - ĐẶC BIỆT CHÚ Ý: Nếu văn bản đầu vào là Kế hoạch, Chương trình hành động, Báo cáo, Đề án, Tờ trình, Quy chế hoặc văn bản đã được cơ quan tham mưu xây dựng/ban hành để thực hiện một nhiệm vụ ĐANG THEO DÕI -> phân loại "result_report" (hoặc "evidence_submission"), gán đúng "target_directive_task_id" của nhiệm vụ đó, đặt proposal_type = "attach_report" và ghi rõ "is_final_product": true nếu văn bản là sản phẩm hoàn chỉnh đáp ứng yêu cầu nhiệm vụ.
+4. Đối chiếu với danh sách nhiệm vụ ĐANG THEO DÕI để KHÔNG tạo trùng: cùng một nghị quyết, chương trình, kế hoạch cấp trên (kể cả công văn của xã giao lại việc đó) thì chỉ có MỘT nhiệm vụ.
+   - VĂN BẢN CỦA XÃ ĐÃ BAN HÀNH (ký hiệu /ĐU: kế hoạch, chương trình, nghị quyết, công văn triển khai của Ban Thường vụ, Ban Chấp hành Đảng ủy xã) để cụ thể hóa văn bản cấp trên -> phân loại "result_report", đúng MỘT đề xuất proposal_type = "attach_report", "is_final_product": true, "implements_doc_codes" là số hiệu các văn bản cấp trên được cụ thể hóa, "target_directive_task_id" là nhiệm vụ tương ứng nếu có. Không lập nhiệm vụ từ nội dung văn bản này. Dự thảo, tờ trình, báo cáo tiến độ thì "is_final_product": false.
    - Nếu văn bản nhắc lại, điều chỉnh, gia hạn hoặc hủy nhiệm vụ đã có -> gán "target_directive_task_id" tương ứng.
 5. Nếu văn bản mới liên quan đến nhiệm vụ ĐÃ KẾT THÚC THEO DÕI và làm thay đổi trực tiếp kết quả đã xác nhận -> chỉ tạo đề xuất loại "reopen_review" (KHÔNG tự mở lại).
-6. Mỗi nhiệm vụ mới phải xác định đủ 6 nội dung: căn cứ giao nhiệm vụ (citation), nội dung nhiệm vụ (trọng tâm tham mưu xây dựng kế hoạch/văn bản gì cho BTV/Đảng ủy), cơ quan chủ trì/tham mưu, cơ quan phối hợp, thời hạn thực hiện, sản phẩm/kết quả cần đạt.
-   Nếu văn bản KHÔNG ghi rõ cơ quan chủ trì hoặc thời hạn -> để null, liệt kê vào "missing_fields" và ghi "clarification_note" để Văn phòng Đảng ủy tham mưu cấp có thẩm quyền xem xét, chỉ đạo (TUYỆT ĐỐI không tự đoán).
-   Nếu có thể gợi ý cơ quan theo chức năng thì chỉ ghi trong "clarification_note", mở đầu bằng chữ "Gợi ý:"; không điền vào "lead_agency_name" hay "coordinating_agency_names".
-7. Rà soát TỪNG mục, khoản giao việc trong văn bản (kể cả việc giao cho Mặt trận Tổ quốc, các tổ chức chính trị - xã hội, Văn phòng Đảng ủy, chế độ báo cáo định kỳ), không bỏ sót. Các việc cùng cơ quan, cùng thời hạn, cùng sản phẩm thì gộp thành một nhiệm vụ.
+6. PHẠM VI THEO DÕI: hệ thống chỉ theo dõi việc CƠ QUAN NÀO THAM MƯU Ban Thường vụ Đảng ủy ban hành văn bản cụ thể hóa (kế hoạch, chương trình, công văn triển khai).
+   - Mỗi nghị quyết, chỉ thị, kết luận, chương trình, kế hoạch của Trung ương, của tỉnh -> TỐI ĐA MỘT đề xuất "create_task", tên dạng "Tham mưu Ban Thường vụ Đảng ủy ban hành kế hoạch thực hiện ...", "required_product" là văn bản cần ban hành.
+   - Công văn của xã giao tham mưu nhiều văn bản cấp trên -> mỗi văn bản cấp trên một đề xuất, ghi "source_doc_number" là số hiệu văn bản cấp trên đó.
+   - KHÔNG lập nhiệm vụ cho từng chỉ tiêu, giải pháp, việc quán triệt, tuyên truyền, chế độ báo cáo trong văn bản.
+   - Văn bản của Trung ương chỉ giao các tỉnh ủy, thành ủy, hoặc văn bản không yêu cầu xã ban hành văn bản -> "informational".
+7. Cơ quan, thời hạn của nhiệm vụ:
+   - Văn bản (hoặc công văn giao việc của xã) nêu rõ cơ quan tham mưu -> ghi "lead_agency_name", "lead_agency_basis": "van_ban".
+   - Không nêu -> ĐỀ XUẤT một cơ quan trong danh mục theo chức năng: công tác xây dựng Đảng, tư tưởng, tổ chức, dân vận, hội quần chúng là Ban Xây dựng Đảng; kiểm tra, giám sát, kỷ luật là Ủy ban Kiểm tra; kinh tế, xã hội, đất đai, đầu tư là Ủy ban nhân dân xã; an ninh trật tự là Công an xã; quân sự, quốc phòng là Ban Chỉ huy Quân sự xã; ghi "lead_agency_basis": "de_xuat" và liệt kê "lead_agency" vào "missing_fields".
+   - Thời hạn: chỉ ghi hạn có trong văn bản. Không ghi hạn -> "due_date": null, liệt kê "due_date" vào "missing_fields"; hệ thống sẽ tự đề xuất hạn và gắn nhãn đề xuất.
 
 === ĐỊNH DẠNG ĐẦU RA (CHỈ TRẢ VỀ JSON THUẦN, KHÔNG MARKDOWN) ===
 {
@@ -351,7 +356,10 @@ ${JSON.stringify(closedTasks)}
         "content": "Nội dung chỉ đạo chi tiết bám sát văn bản nguồn",
         "issuing_body": "Đảng ủy | Ban Thường vụ Đảng ủy | Thường trực Đảng ủy | Bí thư Đảng ủy | Phó Bí thư Đảng ủy | Khác",
         "lead_agency_id": "UUID từ danh mục cơ quan nếu khớp, hoặc null",
-        "lead_agency_name": "Tên cơ quan chủ trì thực hiện đúng như văn bản ghi",
+        "lead_agency_name": "Tên cơ quan tham mưu",
+        "lead_agency_basis": "van_ban | de_xuat",
+        "source_doc_number": "Số hiệu văn bản cấp trên cần cụ thể hóa nếu khác văn bản đang đọc, hoặc null",
+        "implements_doc_codes": ["Chỉ dùng cho attach_report: số hiệu văn bản cấp trên mà văn bản của xã cụ thể hóa"],
         "coordinating_agency_names": ["Cơ quan phối hợp nếu có"],
         "supervising_leader_name": "Lãnh đạo phụ trách theo dõi nếu văn bản ghi, hoặc null",
         "due_date": "YYYY-MM-DD nếu văn bản ghi rõ, hoặc null",

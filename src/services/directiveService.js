@@ -9,6 +9,8 @@ import {
   extractTextFromFile,
   readFileAsBase64,
 } from '../lib/directiveConstants';
+import { findImplementedTask, implementedCodes } from '../lib/directiveMatching';
+import { canApproveDirectives } from '../lib/permissions';
 
 async function callDirectiveAiApi(action, payload = {}) {
   const {
@@ -541,12 +543,97 @@ async function resolveLeadAgencyId(name) {
   return (exact || partial)?.id || null;
 }
 
+const PRODUCT_DOC_COLUMNS =
+  'id, doc_code, issued_date, title, file_name, file_size, mime_type, storage_bucket, storage_path, storage_url, content_sha256, security_level';
+
+async function findDocumentByCode(code) {
+  if (!code) return null;
+  const { data, error } = await supabase
+    .from('directive_documents')
+    .select(PRODUCT_DOC_COLUMNS)
+    .in('doc_code', [code, `Số ${code}`])
+    .eq('is_deleted', false)
+    .order('issued_date', { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  return data?.[0] || null;
+}
+
+/**
+ * Ghi nhận cơ quan đã tham mưu xong: gắn văn bản Ban Thường vụ đã ban hành làm minh chứng rồi chốt hoàn thành.
+ * Người không có quyền phê duyệt thì chuyển sang chờ kiểm tra. Ngày hoàn thành là ngày ban hành văn bản.
+ */
+async function recordIssuedProduct({ taskId, doc, agencyName, quote, profile }) {
+  const label = `${doc.doc_code || ''}${doc.issued_date ? ` ngày ${doc.issued_date.split('-').reverse().join('/')}` : ''}`.trim();
+  const summary = `Ban Thường vụ Đảng ủy đã ban hành ${label || doc.title}`;
+  const { data: report, error: repErr } = await supabase
+    .from('directive_reports')
+    .insert({
+      directive_task_id: taskId,
+      document_id: doc.id,
+      agency_name: agencyName || null,
+      report_number: doc.doc_code || null,
+      report_date: doc.issued_date || new Date().toISOString().slice(0, 10),
+      summary,
+      review_status: 'pending_review',
+      submitted_by: profile?.id || null,
+    })
+    .select('id')
+    .single();
+  if (repErr) throw repErr;
+  const { error: evErr } = await supabase.from('directive_evidences').insert({
+    directive_task_id: taskId,
+    report_id: report.id,
+    document_id: doc.id,
+    title: doc.title || doc.doc_code,
+    description: quote || null,
+    file_name: doc.file_name || null,
+    file_size: doc.file_size || null,
+    mime_type: doc.mime_type || null,
+    storage_bucket: doc.storage_bucket || null,
+    storage_path: doc.storage_path || null,
+    storage_url: doc.storage_url || null,
+    content_sha256: doc.content_sha256 || null,
+    security_level: doc.security_level || 'noi_bo',
+    uploaded_by: profile?.id || null,
+  });
+  if (evErr) throw evErr;
+  await updateDirectiveTask(taskId, { business_status: 'reported_pending_review', latest_result_summary: summary });
+  if (!canApproveDirectives(profile)) return false;
+  await approveAndCloseDirectiveTask({
+    directiveTaskId: taskId,
+    appraisalOpinion: `${summary}.`,
+    completedAt: doc.issued_date ? `${doc.issued_date}T12:00:00+07:00` : null,
+    profile,
+  });
+  return true;
+}
+
 export async function confirmAiProposal({ proposal, editedData = null, profile }) {
   const data = { ...(editedData || proposal.proposed_data || {}) };
+  let completed = false;
+  let warning = '';
   if (['create_task', 'amend_task'].includes(proposal.proposal_type)) {
     data.lead_agency_id = await resolveLeadAgencyId(data.lead_agency_name);
   }
-  let appliedTaskId = proposal.target_directive_task_id || null;
+  let appliedTaskId = data.target_directive_task_id || proposal.target_directive_task_id || null;
+
+  // Việc tham mưu có thể vừa được duyệt sau lúc phân tích: đối chiếu lại theo số hiệu văn bản cấp trên
+  if (proposal.proposal_type === 'attach_report' && !appliedTaskId) {
+    const { data: openTasks, error } = await supabase
+      .from('directive_tasks')
+      .select('id, title, source_doc_number, business_status, tracking_closed')
+      .eq('tracking_closed', false);
+    if (error) throw error;
+    const codes = implementedCodes({
+      proposedData: data,
+      quote: proposal.citation_quote,
+      docTitle: proposal.document?.title,
+      docCode: proposal.document?.doc_code,
+    });
+    appliedTaskId = findImplementedTask(codes, openTasks || [])?.id || null;
+    if (!appliedTaskId) throw new Error('Chưa rõ văn bản này hoàn thành việc nào, đề nghị chọn việc tham mưu rồi ghi nhận.');
+  }
 
   if (proposal.proposal_type === 'create_task') {
     const { data: doc } = await supabase
@@ -556,10 +643,23 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
       .single();
 
     const missingLead = !String(data.lead_agency_name || '').trim() || /chưa xác định/i.test(String(data.lead_agency_name || ''));
-    const missingDue = !data.due_date;
+    const missingDue = !data.due_date && !data.product_document?.doc_code;
+
+    // Công văn của xã giao tham mưu theo văn bản cấp trên: sổ theo dõi ghi số hiệu văn bản cấp trên
+    const upperDoc = data.source_doc_number ? await findDocumentByCode(data.source_doc_number) : null;
+
+    const productCode = data.product_document?.doc_code || null;
+    const productDoc = await findDocumentByCode(productCode);
+    if (productCode && !productDoc) throw new Error(`Chưa thấy ${productCode} trong Thư mục văn bản nên chưa ghi nhận hoàn thành được.`);
+    if (productCode && missingLead) throw new Error('Đề nghị chọn cơ quan tham mưu trước khi ghi nhận hoàn thành.');
+
     const clarifyParts = [];
     if (missingLead) clarifyParts.push('chưa rõ cơ quan chủ trì');
     if (missingDue) clarifyParts.push('chưa rõ thời hạn hoàn thành');
+    const basisNotes = [];
+    if (!missingLead && data.lead_agency_basis === 'de_xuat') basisNotes.push('Văn bản không nêu cơ quan tham mưu; cơ quan do Văn phòng đề xuất.');
+    if (data.due_date && data.due_basis === 'de_xuat') basisNotes.push('Văn bản không ghi thời hạn; thời hạn do Văn phòng đề xuất.');
+    else if (data.deadline_text && data.due_date !== proposal.proposed_data?.due_date) basisNotes.push(`Văn bản ghi thời hạn: ${data.deadline_text}; Văn phòng ấn định lại.`);
     // Đủ cơ quan, thời hạn thì vẫn giữ lưu ý của lượt phân tích (quá hạn của tỉnh, đã có sản phẩm...)
     const clarifyLine =
       clarifyParts.length > 0
@@ -573,9 +673,9 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
         title: data.title || 'Nhiệm vụ chỉ đạo từ văn bản nguồn',
         content: data.content || data.title || '',
         issuing_body: data.issuing_body || 'Đảng ủy',
-        source_document_id: proposal.document_id,
-        source_doc_number: doc?.doc_code || null,
-        source_doc_date: doc?.issued_date || null,
+        source_document_id: upperDoc?.id || proposal.document_id,
+        source_doc_number: data.source_doc_number || doc?.doc_code || null,
+        source_doc_date: data.source_doc_number ? data.source_doc_date || upperDoc?.issued_date || null : doc?.issued_date || null,
         source_citation: proposal.citation_quote || null,
         source_page_section: proposal.citation_location || null,
         lead_agency_id: data.lead_agency_id || null,
@@ -586,11 +686,25 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
         required_product: data.required_product || null,
         required_indicators: Array.isArray(data.required_indicators) ? data.required_indicators : [],
         business_status: missingLead ? 'pending_confirm' : 'assigned',
-        followup_notes: clarifyLine,
+        followup_notes: [...basisNotes, clarifyLine].filter(Boolean).join(' ') || null,
       },
       profile
     );
     appliedTaskId = created.id;
+    if (productDoc) {
+      // Nhiệm vụ đã lập xong; nếu bước chốt gặp lỗi thì báo để xử lý trong sổ, không để đề xuất bị duyệt lại lần hai
+      try {
+        completed = await recordIssuedProduct({
+          taskId: created.id,
+          doc: productDoc,
+          agencyName: data.lead_agency_name,
+          quote: data.product_document?.quote,
+          profile,
+        });
+      } catch (err) {
+        warning = `Đã lập việc ${created.task_code} nhưng chưa ghi nhận hoàn thành: ${err.message}`;
+      }
+    }
   } else if (proposal.proposal_type === 'extend_deadline' && appliedTaskId && data.due_date) {
     await updateDirectiveTask(appliedTaskId, {
       due_date: data.due_date,
@@ -609,6 +723,20 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
   } else if (proposal.proposal_type === 'link_reminder' && appliedTaskId) {
     await updateDirectiveTask(appliedTaskId, {
       followup_notes: `[Nhắc lại từ văn bản] ${proposal.citation_quote || data.content || ''}`,
+    });
+  } else if (proposal.proposal_type === 'attach_report' && data.is_final_product === true) {
+    const { data: doc, error } = await supabase
+      .from('directive_documents')
+      .select(PRODUCT_DOC_COLUMNS)
+      .eq('id', proposal.document_id)
+      .single();
+    if (error) throw error;
+    completed = await recordIssuedProduct({
+      taskId: appliedTaskId,
+      doc,
+      agencyName: data.lead_agency_name || proposal.target_task?.lead_agency_name,
+      quote: proposal.citation_quote,
+      profile,
     });
   } else if (proposal.proposal_type === 'attach_report' && appliedTaskId) {
     const { data: doc } = await supabase
@@ -731,7 +859,7 @@ export async function confirmAiProposal({ proposal, editedData = null, profile }
     .update({ ai_status: 'confirmed' })
     .eq('id', proposal.document_id);
 
-  return { appliedTaskId };
+  return { appliedTaskId, completed, warning };
 }
 
 export async function rejectAiProposal({ proposalId, note = '', profile }) {
@@ -954,7 +1082,7 @@ export async function reviewDirectiveReport({ reportId, directiveTaskId, reviewS
 /**
  * Xác nhận hoàn thành & kết thúc theo dõi (chỉ người có can_approve_directives — kiểm tra cả DB trigger!)
  */
-export async function approveAndCloseDirectiveTask({ directiveTaskId, appraisalOpinion, closeTracking = true, profile }) {
+export async function approveAndCloseDirectiveTask({ directiveTaskId, appraisalOpinion, closeTracking = true, completedAt = null, profile }) {
   const { data, error } = await supabase
     .from('directive_tasks')
     .update({
@@ -962,7 +1090,7 @@ export async function approveAndCloseDirectiveTask({ directiveTaskId, appraisalO
       tracking_closed: Boolean(closeTracking),
       progress: 100,
       appraisal_opinion: appraisalOpinion || 'Đã kiểm tra báo cáo và đầy đủ tài liệu minh chứng.',
-      completed_at: new Date().toISOString(),
+      completed_at: completedAt || new Date().toISOString(),
       verified_by: profile?.id || null,
       verified_at: new Date().toISOString(),
       closed_at: closeTracking ? new Date().toISOString() : null,

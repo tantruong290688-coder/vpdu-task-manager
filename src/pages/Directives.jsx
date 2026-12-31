@@ -193,7 +193,7 @@ export default function Directives() {
                 Theo dõi tham mưu kế hoạch, nhiệm vụ BTV Đảng ủy
               </h1>
               <p className="text-[13px] text-red-50/90 mt-0.5 leading-relaxed">
-                Bỏ văn bản giao nhiệm vụ hoặc kế hoạch đã xây dựng vào thư mục Google Drive — AI phân tích, Văn phòng xác nhận rồi mới vào Sổ theo dõi.
+                Cơ quan nào tham mưu Ban Thường vụ ban hành văn bản thực hiện nghị quyết, chỉ đạo của cấp trên; thời hạn; đã ban hành hay chưa.
               </p>
             </div>
           </div>
